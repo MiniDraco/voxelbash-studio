@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "voxelbash": {
+      "command": "python",
+      "args": [
+        "C:\\Users\\gamma\\.gemini\\antigravity\\scratch\\voxelbash\\mcp_server.py"
+      ]
+    }
+  }
+}

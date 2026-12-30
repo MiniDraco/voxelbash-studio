@@ -1,0 +1,16 @@
+schema_version = "1.0.0"
+
+id = "forgekit"
+version = "0.1.0"
+name = "Forge Kit"
+tagline = "Parametric parts, spline sweeps and volumetric merge"
+maintainer = "MiniDraco"
+type = "add-on"
+tags = ["Modeling", "Mesh", "Add Mesh"]
+
+blender_version_min = "4.5.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Import SVG files chosen by the user"

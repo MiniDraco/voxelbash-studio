@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
+generated/
+thumbs/
+exports/
+saves/
+*.lnk
+*.blend1
