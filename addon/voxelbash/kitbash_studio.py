@@ -111,7 +111,9 @@ class _KitbashStudioState:
         self.gen_type = "battle_rifle"
         self.gen_size = "medium"     # small | medium | giant
         self.gen_maker = "old_regime"  # old_regime | corporate | rebel_salvage | industrial
-        self.last_gen_obj_name = ""  # Track unsaved preview so rapid-fire Generate replaces it!
+        self.random_seed = True      # Checkbox: pick a fresh random seed on every Generate click
+        self.last_gen_obj_name = ""  # Track unsaved preview so rapid-fire Generate deletes it first
+        self.last_gen_col_name = ""  # Track unsaved generated city collection
         self.active_fk_tool = ""     # Active ForgeKit WorkSpace Tool id
         # Infinite-recursion Voxel-Matched Scale: effective size = VB_STATE.grid_size * scale_mult
         self.scale_mult = 1.0
@@ -635,11 +637,16 @@ def _draw_2d_hud():
             _btn(shader, "cyc_zone", "Z", dock_x + dock_w - 32, y, 24, 21, "CYCLE_ZONE", None, accent=COL_AMBER, accent_soft=COL_AMBER_SOFT)
             y -= 24.0
 
-        # Seed row
-        _btn(shader, "gt_sd_dn", "-", dock_x + 8, y, 26, 21, "GT_SEED", -1, accent=COL_AMBER, accent_soft=COL_AMBER_SOFT)
-        _draw_text(f"Seed: {KB_STATE.gentropolis_seed}", dock_x + 42, y + 5, size=11, col=COL_TEXT)
-        _btn(shader, "gt_sd_up", "+", dock_x + 112, y, 26, 21, "GT_SEED", +1, accent=COL_AMBER, accent_soft=COL_AMBER_SOFT)
-        _btn(shader, "gt_sd_rnd", "Random Seed", dock_x + 144, y, dock_w - 152, 21, "GT_SEED_RND", None)
+        # Seed row + [✓] Random checkbox
+        _btn(shader, "gt_sd_dn", "-", dock_x + 8, y, 24, 21, "GT_SEED", -1, accent=COL_AMBER, accent_soft=COL_AMBER_SOFT)
+        _draw_text(f"Seed:{KB_STATE.gentropolis_seed}", dock_x + 36, y + 5, size=10, col=COL_TEXT)
+        _btn(shader, "gt_sd_up", "+", dock_x + 112, y, 24, 21, "GT_SEED", +1, accent=COL_AMBER, accent_soft=COL_AMBER_SOFT)
+        chk_lbl = "[✓] Random" if KB_STATE.random_seed else "[ ] Random"
+        _btn(
+            shader, "gt_sd_chk", chk_lbl, dock_x + 142, y, dock_w - 150, 21,
+            "TOGGLE_RANDOM_SEED", None, active=KB_STATE.random_seed,
+            accent=COL_CYAN, accent_soft=COL_CYAN_SOFT,
+        )
         y -= 34.0
 
         # Step 4 · RAPID ITERATE GENERATE + SERIALIZED SAVE BUTTONS!
@@ -1204,8 +1211,11 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
                     KB_STATE.gen_size = pay
                 elif act == "SET_GEN_MAKER":
                     KB_STATE.gen_maker = pay
+                elif act == "TOGGLE_RANDOM_SEED":
+                    KB_STATE.random_seed = not KB_STATE.random_seed
+                    KB_STATE.toast(f"Random Seed on Generate: {'ON' if KB_STATE.random_seed else 'OFF'}")
                 elif act == "GT_SEED_RND":
-                    KB_STATE.gentropolis_seed = random.randint(1, 999)
+                    KB_STATE.gentropolis_seed = random.randint(1, 99999)
                     KB_STATE.toast(f"Random Seed: {KB_STATE.gentropolis_seed}")
                 elif act == "SAVE_GEN_ASSET":
                     ob = bpy.data.objects.get(KB_STATE.last_gen_obj_name) if KB_STATE.last_gen_obj_name else context.active_object
@@ -1225,24 +1235,42 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
                         ob.select_set(True)
                         context.view_layer.objects.active = ob
                         bpy.ops.export_scene.gltf(filepath=str(out_glb), export_format="GLB", use_selection=True)
-                        # Clear last_gen_obj_name so next GENERATE keeps this saved asset in scene!
+                        # Lock saved asset in scene so next GENERATE won't delete it!
                         KB_STATE.last_gen_obj_name = ""
+                        KB_STATE.last_gen_col_name = ""
                         KB_STATE.toast(f"Saved -> exports/saved_assets/{out_glb.name}")
                 elif act == "RUN_GUIDED_GEN":
                     fam = KB_STATE.gen_family
                     gtype = KB_STATE.gen_type
-                    sd = KB_STATE.gentropolis_seed
                     loc = context.scene.cursor.location.copy()
 
-                    # Delete previous unsaved generated preview so user can rapid-fire iterate!
+                    # 1. ALWAYS delete the last unsaved generated object/city FIRST!
                     if KB_STATE.last_gen_obj_name:
                         prev_ob = bpy.data.objects.get(KB_STATE.last_gen_obj_name)
                         if prev_ob is not None:
                             try:
+                                prev_mesh = prev_ob.data
                                 bpy.data.objects.remove(prev_ob, do_unlink=True)
+                                if prev_mesh and prev_mesh.users == 0:
+                                    bpy.data.meshes.remove(prev_mesh)
                             except Exception:
                                 pass
                         KB_STATE.last_gen_obj_name = ""
+                    if KB_STATE.last_gen_col_name:
+                        prev_col = bpy.data.collections.get(KB_STATE.last_gen_col_name)
+                        if prev_col is not None:
+                            try:
+                                for co in list(prev_col.objects):
+                                    bpy.data.objects.remove(co, do_unlink=True)
+                                bpy.data.collections.remove(prev_col)
+                            except Exception:
+                                pass
+                        KB_STATE.last_gen_col_name = ""
+
+                    # 2. If [✓] Random is checked, pick a brand-new random seed right now!
+                    if KB_STATE.random_seed:
+                        KB_STATE.gentropolis_seed = random.randint(1, 99999)
+                    sd = KB_STATE.gentropolis_seed
 
                     # Consistent real-world relative proportions scaled by active voxel grid!
                     REL_SCALE = {
@@ -1258,8 +1286,10 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
                     }
                     base_sz = KB_STATE.spawn_size
 
+                    # 3. Generate & spawn the next one cleanly
                     if fam == "city":
                         res = cjun.generate_city_scene(context, seed=sd, size=180, max_buildings=24)
+                        KB_STATE.last_gen_col_name = f"City_s{sd}"
                         KB_STATE.toast(f"City_s{sd}: {res['road_count']} rds, {res['building_count']} bldgs, {res['parking_lot_count']} lots")
                     elif fam == "nature":
                         fn = dict((k, f) for k, _, f in gbr.NATURE_BUILD_GENERATORS).get(gtype)
@@ -1300,11 +1330,9 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
                             KB_STATE.selected_id = out_obj.stem
                             KB_STATE.selected_filepath = str(out_obj)
                             KB_STATE.selected_label = f"{gtype} s{sd}"
-                            KB_STATE.toast(f"Generated {gtype} s{sd} ({fmt_grid_size(sz)}) · Click SAVE or next seed")
+                            KB_STATE.toast(f"Generated {gtype} s{sd} ({fmt_grid_size(sz)})")
                         else:
                             KB_STATE.toast(f"Generation failed for {gtype}")
-                    # Auto-bump seed so next click immediately iterates a fresh variation!
-                    KB_STATE.gentropolis_seed = sd + 1
                 elif act == "TOGGLE_CAT":
                     KB_STATE.open_cat = "" if KB_STATE.open_cat == pay else pay
                     KB_STATE.filter_chip = "ALL"
