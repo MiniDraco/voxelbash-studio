@@ -278,7 +278,7 @@ func _spawn_round(mount: Node3D, muzzle: Node3D, target: Node3D) -> void:
 \tif projectile_scene != null:
 \t\tnode = projectile_scene.instantiate() as Node3D
 \telse:
-\t\tnode = _make_tracer_mesh()
+\t\tnode = _make_ballistic_missile_mesh(fire_type)
 \tget_tree().current_scene.add_child(node)
 \tnode.global_position = origin
 \tnode.look_at(origin + dir, Vector3.UP)
@@ -343,12 +343,72 @@ func _fire_beam_ray(origin: Vector3, dir: Vector3) -> void:
 \t\t\tcol.apply_damage(damage)
 
 
-func _make_tracer_mesh() -> MeshInstance3D:
-\tvar mi := MeshInstance3D.new()
-\tvar mesh := BoxMesh.new()
-\tmesh.size = Vector3(0.08, 0.08, 0.45)
-\tmi.mesh = mesh
-\treturn mi
+func _make_ballistic_missile_mesh(ptype: FireType) -> Node3D:
+\t## Builds an actual 3D ballistic missile shape (ogive nosecone + fuselage + 4 tail fins + thruster glow).
+\tvar root := Node3D.new()
+\tvar body_mat := StandardMaterial3D.new()
+\tbody_mat.albedo_color = Color(0.76, 0.78, 0.80)
+\tbody_mat.metallic = 0.45
+\tbody_mat.roughness = 0.38
+
+\tvar warhead_mat := StandardMaterial3D.new()
+\twarhead_mat.albedo_color = Color(0.85, 0.24, 0.16) if ptype != FireType.BALLISTIC else Color(0.92, 0.72, 0.18)
+\twarhead_mat.roughness = 0.35
+
+\tvar glow_mat := StandardMaterial3D.new()
+\tglow_mat.albedo_color = Color(1.0, 0.55, 0.15)
+\tglow_mat.emission_enabled = true
+\tglow_mat.emission = Color(1.0, 0.48, 0.12)
+\tglow_mat.emission_energy_multiplier = 3.0
+
+\t# Cylindrical fuselage (oriented along -Z forward)
+\tvar body := MeshInstance3D.new()
+\tvar cyl := CylinderMesh.new()
+\tcyl.top_radius = 0.055
+\tcyl.bottom_radius = 0.055
+\tcyl.height = 0.58
+\tcyl.radial_segments = 12
+\tbody.mesh = cyl
+\tbody.material_override = body_mat
+\tbody.rotation_degrees.x = 90.0
+\troot.add_child(body)
+
+\t# Pointed ballistic nosecone
+\tvar nose := MeshInstance3D.new()
+\tvar cone := CylinderMesh.new()
+\tcone.top_radius = 0.004
+\tcone.bottom_radius = 0.055
+\tcone.height = 0.24
+\tcone.radial_segments = 12
+\tnose.mesh = cone
+\tnose.material_override = warhead_mat
+\tnose.rotation_degrees.x = -90.0
+\tnose.position = Vector3(0.0, 0.0, -0.41)
+\troot.add_child(nose)
+
+\t# 4 cruciform tail stabilizer fins
+\tvar fin_mesh := BoxMesh.new()
+\tfin_mesh.size = Vector3(0.012, 0.18, 0.16)
+\tfor i in range(4):
+\t\tvar fin := MeshInstance3D.new()
+\t\tfin.mesh = fin_mesh
+\t\tfin.material_override = body_mat
+\t\tfin.position = Vector3(0.0, 0.0, 0.22)
+\t\tfin.rotation_degrees.z = i * 45.0
+\t\troot.add_child(fin)
+
+\t# Glowing rocket exhaust nozzle
+\tvar nozzle := MeshInstance3D.new()
+\tvar nmesh := CylinderMesh.new()
+\tnmesh.top_radius = 0.042
+\tnmesh.bottom_radius = 0.025
+\tnmesh.height = 0.09
+\tnozzle.mesh = nmesh
+\tnozzle.material_override = glow_mat
+\tnozzle.rotation_degrees.x = 90.0
+\tnozzle.position = Vector3(0.0, 0.0, 0.33)
+\troot.add_child(nozzle)
+\treturn root
 
 
 static func _move_angle(cur: float, target: float, max_step: float) -> float:

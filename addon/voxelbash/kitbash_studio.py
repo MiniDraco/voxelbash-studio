@@ -596,6 +596,8 @@ def _draw_2d_hud():
                 ("blade", "Blade"), ("shield", "Shield"),
             ],
             "missiles": [
+                ("ballistic_missile", "Ballistic Msl"), ("atgm_round", "ATGM Round"),
+                ("artillery_shell", "Mortar Shell"), ("micro_rocket", "Micro Rocket"),
                 ("rocket_pod", "Rocket Pod"), ("box_launcher", "Box Launcher"),
                 ("atgm_tube", "ATGM Tube"), ("vls_cells", "VLS Pack"),
                 ("mortar_rack", "Mortar Rack"), ("canister_lrm", "LRM Canister"),
@@ -1330,6 +1332,8 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
                         "blade": 0.65, "shield": 0.90,
                         "rocket_pod": 1.10, "box_launcher": 1.15, "atgm_tube": 1.20,
                         "vls_cells": 1.15, "mortar_rack": 1.05, "canister_lrm": 1.20,
+                        "ballistic_missile": 0.75, "atgm_round": 0.65,
+                        "artillery_shell": 0.45, "micro_rocket": 0.40,
                         "suit": 2.10, "mech": 3.50,
                         "mbt": 4.20, "tank_destroyer": 4.00, "apc": 3.60,
                         "spg": 4.20, "spaa": 3.80, "atgm": 2.80, "rocket": 3.40,

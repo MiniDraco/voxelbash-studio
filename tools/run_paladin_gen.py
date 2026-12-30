@@ -178,6 +178,39 @@ def gen_missile(kind: str, seed: int, out_obj: Path, cls_pref: str = "", maker_p
     print(f"[Paladin3] Generated Missile Launcher ({family} {cls} {maker}, {len(F)} tris) -> {out_obj}")
 
 
+def gen_munition(kind: str, seed: int, out_obj: Path, cls_pref: str = ""):
+    ms_dir = P3_ROOT / "missiles"
+    sys.path.insert(0, str(ms_dir))
+    sys.path.insert(1, str(P3_ROOT / "parts"))
+    os.chdir(str(ms_dir))
+    from missilekit.munitions import catalogue, munition_mesh
+    from mechkit.io import obj_text
+
+    cat = catalogue()
+    cls_map = {"small": "small", "medium": "mid", "mid": "mid", "giant": "giant"}
+    want_cls = cls_map.get(cls_pref, "")
+    keys = [k for k in sorted(cat.keys()) if (not want_cls or k.endswith("_" + want_cls))]
+    if kind == "artillery_shell":
+        sub = [k for k in keys if any(t in k for t in ("kettle", "mortar", "shell", "ash"))]
+        keys = sub or keys
+    elif kind == "atgm_round":
+        sub = [k for k in keys if any(t in k for t in ("lance", "spear", "dart", "atgm", "kite"))]
+        keys = sub or keys
+    elif kind == "micro_rocket":
+        sub = [k for k in keys if any(t in k for t in ("hail", "ember", "spark"))]
+        keys = sub or keys
+    rng = random.Random(seed)
+    mid = rng.choice(keys)
+    s = cat[mid]
+    V, F, M = munition_mesh(s).arrays()
+    out_obj.parent.mkdir(parents=True, exist_ok=True)
+    out_obj.write_text(
+        obj_text(f"{mid}_s{seed}", V, F, M, header=(f"{mid} {s.get('name', '')}",), mtllib="../missiles.mtl"),
+        encoding="utf-8",
+    )
+    print(f"[Paladin3] Generated Ballistic Munition ({mid}, {len(F)} tris) -> {out_obj}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kind", required=True)
@@ -199,6 +232,8 @@ def main():
         gen_handheld(a.kind, a.seed, out_obj, cls_pref=a.cls, maker_pref=a.maker)
     elif a.kind in ("missile_pod", "rocket_pod", "box_launcher", "atgm", "atgm_tube", "vls", "vls_cells", "mortar", "mortar_rack", "lrm", "canister_lrm"):
         gen_missile(a.kind, a.seed, out_obj, cls_pref=a.cls, maker_pref=a.maker)
+    elif a.kind in ("ballistic_missile", "atgm_round", "artillery_shell", "micro_rocket"):
+        gen_munition(a.kind, a.seed, out_obj, cls_pref=a.cls)
     else:
         raise SystemExit(f"Unknown generator kind: {a.kind}")
 
