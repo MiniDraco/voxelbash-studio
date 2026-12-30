@@ -1460,7 +1460,7 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
 
                     # 3. Generate & spawn the next one cleanly
                     if fam == "city":
-                        res = cjun.generate_city_scene(context, seed=sd, size=180, max_buildings=24)
+                        res = cjun.generate_city_scene(context, seed=sd, size=160, scale_m=1.0, max_buildings=64)
                         KB_STATE.last_gen_col_name = f"City_s{sd}"
                         KB_STATE.toast(f"City_s{sd}: {res['road_count']} rds, {res['building_count']} bldgs, {res['parking_lot_count']} lots")
                     elif fam == "nature":

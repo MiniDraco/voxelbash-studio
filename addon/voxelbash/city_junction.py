@@ -1,16 +1,14 @@
 """
 City + Building Junction Pipeline for VoxelBash Kitbash Studio & Godot 4.
 
-Connects:
-  1. pzmapforge street-hierarchy town layout (K:\projects\pzmapforge, 100% read-only)
-     -> highway / arterial / collector / local streets + zoned street-facing lots
-  2. User-saved custom buildings in `voxelbash/saved_buildings/<zone>/` (.glb/.obj)
-  3. Gentropolis procedural buildings (ranch_house, lshape_house, bigbox, grocery,
-     stripmall, office, warehouse, perry_retail_v1)
-
-Outputs:
-  - Live Blender 3D city collection (`City_s<seed>`) using fast mesh instancing
-  - Godot-ready `voxelbash/generated/cities/city_s<seed>.city.json` manifest
+True 1:1 Metric Scale (1 tile = 1 metre):
+  - Connected street hierarchy (pzmapforge): highway (10m) -> arterial (8m) -> collector (6m) -> street (5m)
+  - Raised concrete sidewalks (+0.10m above asphalt, zero Z-fighting) + dashed yellow centerlines
+  - Dense lot population (up to 65 buildings) matched by zone AND lot area so big-box stores
+    land on large commercial parcels and houses land on residential parcels at consistent human scale
+  - Properly oriented residential driveways pointing toward each lot's actual serving street (N/S/E/W)
+  - Standalone striped commercial parking lots + human-scale streetlights (5.5m) & stop signs (2.4m)
+  - Exports Godot-ready `voxelbash/generated/cities/city_s<seed>.city.json`
 """
 
 from __future__ import annotations
@@ -36,12 +34,17 @@ GENTROPOLIS_PACK = Path(r"K:\projects\gentropolis\geo\packs\perry_retail_v1\mode
 
 ZONES = ("residential", "commercial", "downtown", "rural")
 
-# Default Gentropolis buildings per zone (read-only)
-GENTROPOLIS_BY_ZONE = {
-    "residential": ["ranch_house.obj", "lshape_house.obj", "res_house.obj"],
-    "commercial": ["bigbox.obj", "grocery.obj", "stripmall.obj", "stripmall_tenants.obj"],
-    "downtown": ["office.obj", "stripmall.obj", "real_perry_plaza.obj"],
-    "rural": ["warehouse.obj", "ranch_house.obj", "lshape_house.obj"],
+# Match building archetypes by zone + lot size so huge stores never shrink into dollhouses!
+GENTROPOLIS_SMALL = ["ranch_house.obj", "lshape_house.obj", "res_house.obj"]
+GENTROPOLIS_MEDIUM = ["office.obj", "stripmall_tenants.obj", "warehouse.obj"]
+GENTROPOLIS_LARGE = ["grocery.obj", "stripmall.obj", "bigbox.obj", "warehouse.obj"]
+
+# Target real-world height range (metres) per zone so every building reads at true human scale
+TARGET_HEIGHT_M = {
+    "residential": (5.2, 7.2),
+    "commercial": (6.2, 8.8),
+    "downtown": (9.5, 13.5),
+    "rural": (5.5, 8.0),
 }
 
 FACING_TO_YAW = {
@@ -49,6 +52,13 @@ FACING_TO_YAW = {
     "E": -math.pi * 0.5,
     "S": math.pi,
     "W": math.pi * 0.5,
+}
+
+FACING_VEC = {
+    "N": (0.0, 1.0),
+    "S": (0.0, -1.0),
+    "E": (1.0, 0.0),
+    "W": (-1.0, 0.0),
 }
 
 
@@ -96,25 +106,32 @@ def save_selection_as_building(context, zone: str = "residential", name: str | N
     return out_glb if out_glb.exists() else None
 
 
-def _zone_asset_pool(zone: str) -> list[tuple[Path, bool]]:
-    """Return list of (asset_path, is_custom) for a zone. Custom saved buildings come first!"""
+def _zone_asset_pool(zone: str, lot_area_m2: float) -> list[tuple[Path, bool]]:
+    """Return list of (asset_path, is_custom) matched to zone AND lot footprint area."""
     ensure_saved_dirs()
     pool: list[tuple[Path, bool]] = []
     zdir = SAVED_BUILDINGS_DIR / zone
     for ext in ("*.glb", "*.obj"):
         for p in sorted(zdir.glob(ext)):
             pool.append((p, True))
-    for fname in GENTROPOLIS_BY_ZONE.get(zone, []):
+
+    if zone == "residential":
+        fnames = GENTROPOLIS_SMALL
+    elif zone == "rural":
+        fnames = ["warehouse.obj", "ranch_house.obj", "lshape_house.obj"]
+    elif lot_area_m2 >= 420.0:
+        fnames = GENTROPOLIS_LARGE
+    else:
+        fnames = GENTROPOLIS_MEDIUM
+
+    for fname in fnames:
         p = GENTROPOLIS_OUT / fname
         if p.exists():
-            pool.append((p, False))
-    if zone in ("commercial", "downtown") and GENTROPOLIS_PACK.exists():
-        for p in sorted(GENTROPOLIS_PACK.glob("*_lod0.obj"))[:6]:
             pool.append((p, False))
     return pool
 
 
-def _mat(name: str, rgba: tuple[float, float, float, float], roughness: float = 0.85):
+def _mat(name: str, rgba: tuple[float, float, float, float], roughness: float = 0.85, emission: tuple[float, float, float, float] | None = None):
     m = bpy.data.materials.get(name)
     if m is None:
         m = bpy.data.materials.new(name)
@@ -123,13 +140,16 @@ def _mat(name: str, rgba: tuple[float, float, float, float], roughness: float = 
         if bsdf:
             bsdf.inputs["Base Color"].default_value = rgba
             bsdf.inputs["Roughness"].default_value = roughness
+            if emission and "Emission Color" in bsdf.inputs:
+                bsdf.inputs["Emission Color"].default_value = emission
+                bsdf.inputs["Emission Strength"].default_value = 3.0
     return m
 
 
 def _make_flat_mesh(name: str, rects: list[tuple[float, float, float, float, float]], z_height: float, mat, col):
     bm = bmesh.new()
     for x, y, w, h, z0 in rects:
-        if w <= 0 or h <= 0:
+        if w <= 0.01 or h <= 0.01:
             continue
         res = bmesh.ops.create_cube(bm, size=1.0)
         m = Matrix.Translation((x + w * 0.5, y + h * 0.5, z0 + z_height * 0.5)) @ Matrix.Diagonal((w, h, z_height, 1.0))
@@ -143,8 +163,8 @@ def _make_flat_mesh(name: str, rects: list[tuple[float, float, float, float, flo
     return obj
 
 
-def generate_city_scene(context, seed: int = 1, size: int = 140, scale_m: float = 0.35, max_buildings: int = 28) -> dict:
-    """Generate a pzmapforge street-hierarchy city populated with Saved + Gentropolis buildings."""
+def generate_city_scene(context, seed: int = 1, size: int = 160, scale_m: float = 1.0, max_buildings: int = 64) -> dict:
+    """Generate a dense, true-metric (1:1 m) street-hierarchy town populated with Saved + Gentropolis buildings."""
     ensure_saved_dirs()
     if str(PZMAPFORGE_ROOT) not in sys.path:
         sys.path.insert(0, str(PZMAPFORGE_ROOT))
@@ -165,93 +185,110 @@ def generate_city_scene(context, seed: int = 1, size: int = 140, scale_m: float 
     cx_off = size * 0.5 * scale_m
     cy_off = size * 0.5 * scale_m
 
-    # 1. Ground slab + Sidewalks + Asphalt road network + Road markings
-    ground_rect = [(-cx_off, -cy_off, size * scale_m, size * scale_m, -0.08)]
-    _make_flat_mesh(f"City_Ground_s{seed}", ground_rect, 0.08, _mat("City_Grass", (0.20, 0.28, 0.16, 1.0), 0.92), col)
+    # 1. Layered ground / curbs / roads / markings (strictly separated in Z -> ZERO Z-fighting!)
+    # Z layers: Grass [-0.20..0.00], Asphalt [0.00..0.04], Stripes [0.042..0.052], Sidewalk/Block [0.04..0.14], Buildings [0.14+]
+    ground_rect = [(-cx_off - 4.0, -cy_off - 4.0, size * scale_m + 8.0, size * scale_m + 8.0, -0.20)]
+    _make_flat_mesh(f"City_Ground_s{seed}", ground_rect, 0.20, _mat("City_Grass", (0.19, 0.27, 0.15, 1.0), 0.94), col)
 
-    sidewalk_rects = []
     road_rects = []
+    sidewalk_rects = []
     stripe_rects = []
     roads_json = []
-    sw_pad = 0.22
+    sw_pad = 1.6 * scale_m
+
     for rd in town.roads:
         rx = rd.rect.x * scale_m - cx_off
         ry = rd.rect.y * scale_m - cy_off
-        rw = rd.rect.w * scale_m
-        rh = rd.rect.h * scale_m
+        rw = max(5.0 * scale_m, rd.rect.w * scale_m) if rd.axis == "v" else rd.rect.w * scale_m
+        rh = max(5.0 * scale_m, rd.rect.h * scale_m) if rd.axis == "h" else rd.rect.h * scale_m
         road_rects.append((rx, ry, rw, rh, 0.0))
-        sidewalk_rects.append((rx - sw_pad, ry - sw_pad, rw + sw_pad * 2, rh + sw_pad * 2, -0.01))
         # Dashed yellow centerline on highways & arterials
         if rd.rank <= 1:
             if rd.axis == "v":
-                y_cur = ry + 0.6
-                while y_cur + 0.9 < ry + rh - 0.6:
-                    stripe_rects.append((rx + rw * 0.5 - 0.04, y_cur, 0.08, 0.75, 0.042))
-                    y_cur += 1.6
+                y_cur = ry + 2.0
+                while y_cur + 2.5 < ry + rh - 2.0:
+                    stripe_rects.append((rx + rw * 0.5 - 0.10, y_cur, 0.20, 2.4, 0.045))
+                    y_cur += 5.2
             else:
-                x_cur = rx + 0.6
-                while x_cur + 0.9 < rx + rw - 0.6:
-                    stripe_rects.append((x_cur, ry + rh * 0.5 - 0.04, 0.75, 0.08, 0.042))
-                    x_cur += 1.6
+                x_cur = rx + 2.0
+                while x_cur + 2.5 < rx + rw - 2.0:
+                    stripe_rects.append((x_cur, ry + rh * 0.5 - 0.10, 2.4, 0.20, 0.045))
+                    x_cur += 5.2
         roads_json.append({"x": round(rx, 2), "y": round(ry, 2), "w": round(rw, 2), "h": round(rh, 2), "rank": rd.name, "axis": rd.axis})
 
-    _make_flat_mesh(f"City_Sidewalks_s{seed}", sidewalk_rects, 0.03, _mat("City_Concrete", (0.56, 0.55, 0.52, 1.0), 0.88), col)
-    _make_flat_mesh(f"City_Roads_s{seed}", road_rects, 0.04, _mat("City_Asphalt", (0.14, 0.15, 0.17, 1.0), 0.88), col)
-    if stripe_rects:
-        _make_flat_mesh(f"City_Centerlines_s{seed}", stripe_rects, 0.01, _mat("City_YellowPaint", (0.92, 0.74, 0.14, 1.0), 0.65), col)
+    # Raised concrete sidewalks framing each city block cleanly (no overlap with road surface!)
+    for blk in town.blocks:
+        bx = blk.rect.x * scale_m - cx_off
+        by = blk.rect.y * scale_m - cy_off
+        bw = blk.rect.w * scale_m
+        bh = blk.rect.h * scale_m
+        if bw > sw_pad * 2 and bh > sw_pad * 2:
+            # 4 crisp perimeter sidewalk strips around each block
+            sidewalk_rects.append((bx, by, bw, sw_pad, 0.04))
+            sidewalk_rects.append((bx, by + bh - sw_pad, bw, sw_pad, 0.04))
+            sidewalk_rects.append((bx, by + sw_pad, sw_pad, bh - sw_pad * 2, 0.04))
+            sidewalk_rects.append((bx + bw - sw_pad, by + sw_pad, sw_pad, bh - sw_pad * 2, 0.04))
 
-    # 1b. Street signs & streetlights at road intersections
+    _make_flat_mesh(f"City_Roads_s{seed}", road_rects, 0.04, _mat("City_Asphalt", (0.12, 0.13, 0.15, 1.0), 0.88), col)
+    if sidewalk_rects:
+        _make_flat_mesh(f"City_Sidewalks_s{seed}", sidewalk_rects, 0.10, _mat("City_Concrete", (0.58, 0.57, 0.54, 1.0), 0.86), col)
+    if stripe_rects:
+        _make_flat_mesh(f"City_Centerlines_s{seed}", stripe_rects, 0.012, _mat("City_YellowPaint", (0.94, 0.74, 0.12, 1.0), 0.60), col)
+
+    # 1b. Human-scale street signs (2.4m) & streetlights (5.5m) at intersections
     v_roads = [r for r in roads_json if r["axis"] == "v"]
     h_roads = [r for r in roads_json if r["axis"] == "h"]
-    sign_posts: list[tuple[float, float]] = []
     streetlights: list[dict] = []
     street_signs: list[dict] = []
+    seen_int: set[tuple[int, int]] = set()
     for vr in v_roads:
         for hr in h_roads:
             ix = vr["x"] + vr["w"] * 0.5
             iy = hr["y"] + hr["h"] * 0.5
-            tol = 0.75
+            tol = 2.0 * scale_m
             if (hr["x"] - tol <= ix <= hr["x"] + hr["w"] + tol) and (vr["y"] - tol <= iy <= vr["y"] + vr["h"] + tol):
-                sx = vr["x"] + vr["w"] + 0.18
-                sy = hr["y"] + hr["h"] + 0.18
-                sign_posts.append((sx, sy))
-                street_signs.append({"type": "stop_and_street", "pos": [round(sx, 2), round(sy, 2), 0.02]})
-                lx = vr["x"] - 0.18
-                ly = hr["y"] - 0.18
-                streetlights.append({"pos": [round(lx, 2), round(ly, 2), 0.02]})
+                key_i = (int(round(ix / 4.0)), int(round(iy / 4.0)))
+                if key_i in seen_int:
+                    continue
+                seen_int.add(key_i)
+                sx = vr["x"] + vr["w"] + 0.85
+                sy = hr["y"] + hr["h"] + 0.85
+                street_signs.append({"type": "stop_sign", "pos": [round(sx, 2), round(sy, 2), 0.14]})
+                lx = vr["x"] - 0.85
+                ly = hr["y"] - 0.85
+                streetlights.append({"pos": [round(lx, 2), round(ly, 2), 0.14]})
 
-    if sign_posts:
+    if street_signs:
         bm_s = bmesh.new()
-        for sx, sy in sign_posts[:32]:
-            # Pole
-            r1 = bmesh.ops.create_cone(bm_s, cap_ends=True, segments=6, radius1=0.022, radius2=0.022, depth=0.85)
-            bmesh.ops.transform(bm_s, matrix=Matrix.Translation((sx, sy, 0.44)), verts=r1["verts"])
-            # Sign blade (stop/street sign plate)
-            r2 = bmesh.ops.create_cube(bm_s, size=1.0)
-            bmesh.ops.transform(bm_s, matrix=Matrix.Translation((sx, sy, 0.80)) @ Matrix.Diagonal((0.22, 0.03, 0.22, 1.0)), verts=r2["verts"])
+        for ss in street_signs[:36]:
+            sx, sy, sz = ss["pos"]
+            r1 = bmesh.ops.create_cone(bm_s, cap_ends=True, segments=6, radius1=0.05, radius2=0.05, depth=2.3)
+            bmesh.ops.transform(bm_s, matrix=Matrix.Translation((sx, sy, sz + 1.15)), verts=r1["verts"])
+            r2 = bmesh.ops.create_cone(bm_s, cap_ends=True, segments=8, radius1=0.38, radius2=0.38, depth=0.04)
+            bmesh.ops.transform(bm_s, matrix=Matrix.Translation((sx, sy, sz + 2.25)) @ Euler((math.pi * 0.5, 0.0, 0.0), "XYZ").to_matrix().to_4x4(), verts=r2["verts"])
         ms = bpy.data.meshes.new(f"City_StreetSigns_s{seed}")
         bm_s.to_mesh(ms)
         bm_s.free()
         os_obj = bpy.data.objects.new(f"City_StreetSigns_s{seed}", ms)
-        os_obj.data.materials.append(_mat("City_SignRed", (0.76, 0.14, 0.12, 1.0), 0.45))
+        os_obj.data.materials.append(_mat("City_SignRed", (0.78, 0.12, 0.10, 1.0), 0.42))
         col.objects.link(os_obj)
 
     if streetlights:
         bm_l = bmesh.new()
-        for sl in streetlights[:32]:
-            lx, ly, _ = sl["pos"]
-            r1 = bmesh.ops.create_cone(bm_l, cap_ends=True, segments=6, radius1=0.03, radius2=0.02, depth=1.65)
-            bmesh.ops.transform(bm_l, matrix=Matrix.Translation((lx, ly, 0.84)), verts=r1["verts"])
+        for sl in streetlights[:36]:
+            lx, ly, lz = sl["pos"]
+            r1 = bmesh.ops.create_cone(bm_l, cap_ends=True, segments=8, radius1=0.09, radius2=0.06, depth=5.4)
+            bmesh.ops.transform(bm_l, matrix=Matrix.Translation((lx, ly, lz + 2.7)), verts=r1["verts"])
             r2 = bmesh.ops.create_cube(bm_l, size=1.0)
-            bmesh.ops.transform(bm_l, matrix=Matrix.Translation((lx + 0.16, ly, 1.62)) @ Matrix.Diagonal((0.36, 0.08, 0.05, 1.0)), verts=r2["verts"])
+            bmesh.ops.transform(bm_l, matrix=Matrix.Translation((lx + 0.75, ly, lz + 5.35)) @ Matrix.Diagonal((1.6, 0.14, 0.10, 1.0)), verts=r2["verts"])
         ml = bpy.data.meshes.new(f"City_Streetlights_s{seed}")
         bm_l.to_mesh(ml)
         bm_l.free()
         ol_obj = bpy.data.objects.new(f"City_Streetlights_s{seed}", ml)
-        ol_obj.data.materials.append(_mat("City_LampSteel", (0.42, 0.46, 0.50, 1.0), 0.40))
+        ol_obj.data.materials.append(_mat("City_LampSteel", (0.36, 0.40, 0.45, 1.0), 0.38))
         col.objects.link(ol_obj)
 
-    # 2. Load prototype meshes once per asset path, then instance across lots!
+    # 2. Populate ALL valid lots densely with area-matched buildings & realistic human-scale heights!
     proto_cache: dict[str, tuple[bpy.types.Mesh, tuple[float, float, float]]] = {}
     placed_json = []
     parking_rects = []
@@ -260,27 +297,30 @@ def generate_city_scene(context, seed: int = 1, size: int = 140, scale_m: float 
     parking_json = []
     custom_used = 0
 
-    lots = [l for l in town.lots if l.build is not None and l.build.w >= 4 and l.build.h >= 4]
+    lots = [l for l in town.lots if l.build is not None and l.build.w >= 5 and l.build.h >= 5]
     rng.shuffle(lots)
-    lots = lots[:max_buildings + 6]
 
     for idx, lot in enumerate(lots):
-        # Turn ~15-20% of commercial/downtown (or large arterial) lots into standalone striped parking lots!
-        if (lot.zone in ("commercial", "downtown") or lot.road_rank <= 1) and idx % 5 == 0 and len(parking_json) < 6:
-            lr = lot.rect
-            px = (lr.x + 0.5) * scale_m - cx_off
-            py = (lr.y + 0.5) * scale_m - cy_off
-            pw = max(1.0, (lr.w - 1.0) * scale_m)
-            ph = max(1.0, (lr.h - 1.0) * scale_m)
-            parking_rects.append((px, py, pw, ph, 0.005))
-            # Painted parking stall stripes
-            st_x = px + 0.55
+        lr = lot.rect
+        lot_w = lr.w * scale_m
+        lot_h = lr.h * scale_m
+        lot_area = lot_w * lot_h
+
+        # ~15% of commercial/downtown/arterial lots become crisp curbed striped parking lots
+        if (lot.zone in ("commercial", "downtown") or lot.road_rank <= 1) and idx % 7 == 0 and len(parking_json) < 6:
+            px = (lr.x + 1.8) * scale_m - cx_off
+            py = (lr.y + 1.8) * scale_m - cy_off
+            pw = max(4.0, (lr.w - 3.6) * scale_m)
+            ph = max(4.0, (lr.h - 3.6) * scale_m)
+            parking_rects.append((px, py, pw, ph, 0.02))
+            st_x = px + 2.2
             stalls = 0
-            while st_x < px + pw - 0.55:
-                stall_rects.append((st_x, py + 0.25, 0.04, min(1.1, ph * 0.35), 0.036))
-                if ph > 2.6:
-                    stall_rects.append((st_x, py + ph - 0.25 - min(1.1, ph * 0.35), 0.04, min(1.1, ph * 0.35), 0.036))
-                st_x += 0.72
+            while st_x < px + pw - 2.2:
+                stall_len = min(4.8, ph * 0.32)
+                stall_rects.append((st_x, py + 0.6, 0.12, stall_len, 0.062))
+                if ph > 12.0:
+                    stall_rects.append((st_x, py + ph - 0.6 - stall_len, 0.12, stall_len, 0.062))
+                st_x += 2.75
                 stalls += 1
             parking_json.append({"zone": lot.zone, "x": round(px, 2), "y": round(py, 2), "w": round(pw, 2), "h": round(ph, 2), "stalls": stalls})
             continue
@@ -288,7 +328,7 @@ def generate_city_scene(context, seed: int = 1, size: int = 140, scale_m: float 
         if len(placed_json) >= max_buildings:
             continue
 
-        pool = _zone_asset_pool(lot.zone)
+        pool = _zone_asset_pool(lot.zone, lot_area)
         if not pool:
             continue
         customs = [p for p in pool if p[1]]
@@ -299,9 +339,17 @@ def generate_city_scene(context, seed: int = 1, size: int = 140, scale_m: float 
 
         key = str(asset_path)
         if key not in proto_cache:
+            # Load at unit normalized scale (peak = 1.0) and record true aspect ratios (mdx, mdy, mdz)
             ob_tmp = gbr.spawn_external_mesh(context, asset_path, f"_CityProto_{asset_path.stem}", 1.0, Vector((0, 0, 0)), collection=col, apply_mat=False)
             if ob_tmp is None:
                 continue
+            # Strip any broken/missing image textures so Blender never renders magenta fallback shaders!
+            for mat in ob_tmp.data.materials:
+                if mat and mat.use_nodes and mat.node_tree:
+                    for node in list(mat.node_tree.nodes):
+                        if node.type == "TEX_IMAGE":
+                            if node.image is None or not node.image.has_data:
+                                mat.node_tree.nodes.remove(node)
             pts = [v.co for v in ob_tmp.data.vertices]
             dx = max(p.x for p in pts) - min(p.x for p in pts) if pts else 1.0
             dy = max(p.y for p in pts) - min(p.y for p in pts) if pts else 1.0
@@ -310,29 +358,45 @@ def generate_city_scene(context, seed: int = 1, size: int = 140, scale_m: float 
             bpy.data.objects.remove(ob_tmp, do_unlink=True)
             proto_cache[key] = (mesh_data, (max(dx, 1e-4), max(dy, 1e-4), max(dz, 1e-4)))
 
-        mesh_data, (mdx, mdy, _mdz) = proto_cache[key]
+        mesh_data, (mdx, mdy, mdz) = proto_cache[key]
         b = lot.build
         bx = (b.x + b.w * 0.5) * scale_m - cx_off
         by = (b.y + b.h * 0.5) * scale_m - cy_off
-        bw = b.w * scale_m * 0.88
-        bh = b.h * scale_m * 0.88
-
-        # Residential concrete driveway apron connecting house toward facing street
-        if lot.zone == "residential":
-            dw = 0.55
-            dl = max(0.6, (lot.rect.h - b.h) * 0.5 * scale_m)
-            driveway_rects.append((bx - dw * 0.5, by - bh * 0.5 - dl * 0.4, dw, dl, 0.005))
+        bw = max(4.0, (b.w - 1.6) * scale_m)
+        bh = max(4.0, (b.h - 1.6) * scale_m)
 
         yaw = FACING_TO_YAW.get(lot.facing, 0.0)
         rotated = lot.facing in ("E", "W")
         fit_w, fit_d = (bh, bw) if rotated else (bw, bh)
-        sf = min(fit_w / mdx, fit_d / mdy)
+
+        # Fit cleanly inside lot footprint AND clamp height to realistic human metres!
+        sf_foot = min(fit_w / mdx, fit_d / mdy)
+        h_lo, h_hi = TARGET_HEIGHT_M.get(lot.zone, (6.0, 9.0))
+        sf_max_h = (h_hi * scale_m) / mdz
+        sf_min_h = (h_lo * scale_m) / mdz
+        sf = min(sf_foot, sf_max_h)
+        if sf * mdz < h_lo * 0.55 * scale_m:
+            # Don't place a tiny shrunken dollhouse on an incompatible lot
+            sf = min(sf_foot, max(sf, sf_min_h * 0.7))
 
         inst = bpy.data.objects.new(f"Bldg_{lot.zone}_{idx:02d}_{asset_path.stem[:14]}", mesh_data)
-        inst.location = Vector((bx, by, 0.02))
+        inst.location = Vector((bx, by, 0.08))
         inst.rotation_euler = Euler((0.0, 0.0, yaw), "XYZ")
         inst.scale = Vector((sf, sf, sf))
         col.objects.link(inst)
+
+        # Residential concrete driveway oriented toward the ACTUAL serving street (N/S/E/W)!
+        if lot.zone == "residential":
+            fx, fy = FACING_VEC.get(lot.facing, (0.0, 1.0))
+            dw = 3.2 * scale_m
+            if abs(fy) > 0.5:
+                dl = max(3.0, (lr.h - b.h) * 0.55 * scale_m)
+                dy_start = (by + bh * 0.45) if fy > 0 else (by - bh * 0.45 - dl)
+                driveway_rects.append((bx - dw * 0.5, dy_start, dw, dl, 0.042))
+            else:
+                dl = max(3.0, (lr.w - b.w) * 0.55 * scale_m)
+                dx_start = (bx + bw * 0.45) if fx > 0 else (bx - bw * 0.45 - dl)
+                driveway_rects.append((dx_start, by - dw * 0.5, dl, dw, 0.042))
 
         if is_custom:
             custom_used += 1
@@ -342,17 +406,17 @@ def generate_city_scene(context, seed: int = 1, size: int = 140, scale_m: float 
             "facing": lot.facing,
             "custom": is_custom,
             "asset": str(asset_path),
-            "pos": [round(bx, 3), round(by, 3), 0.02],
+            "pos": [round(bx, 3), round(by, 3), 0.08],
             "yaw_deg": round(math.degrees(yaw), 1),
             "scale": round(sf, 4),
         })
 
     if parking_rects:
-        _make_flat_mesh(f"City_ParkingLots_s{seed}", parking_rects, 0.03, _mat("City_ParkingAsphalt", (0.17, 0.18, 0.20, 1.0), 0.86), col)
+        _make_flat_mesh(f"City_ParkingLots_s{seed}", parking_rects, 0.04, _mat("City_ParkingAsphalt", (0.16, 0.17, 0.19, 1.0), 0.86), col)
     if stall_rects:
-        _make_flat_mesh(f"City_ParkingStripes_s{seed}", stall_rects, 0.01, _mat("City_WhitePaint", (0.94, 0.94, 0.92, 1.0), 0.65), col)
+        _make_flat_mesh(f"City_ParkingStripes_s{seed}", stall_rects, 0.012, _mat("City_WhitePaint", (0.94, 0.94, 0.92, 1.0), 0.65), col)
     if driveway_rects:
-        _make_flat_mesh(f"City_Driveways_s{seed}", driveway_rects, 0.025, _mat("City_Concrete", (0.56, 0.55, 0.52, 1.0), 0.88), col)
+        _make_flat_mesh(f"City_Driveways_s{seed}", driveway_rects, 0.04, _mat("City_Concrete", (0.58, 0.57, 0.54, 1.0), 0.86), col)
 
     manifest = {
         "seed": seed,
