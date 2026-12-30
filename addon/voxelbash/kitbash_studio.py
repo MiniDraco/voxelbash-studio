@@ -32,6 +32,7 @@ from . import city_junction as cjun
 from . import godot_unit_export as gunit
 from . import thumb_baker
 from . import voxel_ops
+from . import shapes as vb_shapes
 from .state import STATE as VB_STATE, fmt_grid_size
 
 VOXELBASH_ROOT = Path(__file__).resolve().parents[2]
@@ -118,6 +119,11 @@ class _KitbashStudioState:
         self.bound_hull_name = ""    # Active Tank/Mech/Hull target for weapon binding
         self.unit_fire_type = "HOMING_MISSILE"
         self.active_fk_tool = ""     # Active ForgeKit WorkSpace Tool id
+        # Unified Modeling Left Rail: Voxel Tools + Scene Presets stay active alongside Kitbash!
+        self.modeling_tool = "kitbash"  # "voxel" | "kitbash"
+        self.voxel_shape_id = "CUBE"
+        self.voxel_cut = False
+        self.left_rect: tuple[float, float, float, float] = (0, 0, 0, 0)
         # Infinite-recursion Voxel-Matched Scale: effective size = VB_STATE.grid_size * scale_mult
         self.scale_mult = 1.0
         self.stretch_x = 1.0
@@ -454,6 +460,54 @@ def _draw_2d_hud():
 
         _btn(shader, "st_reset", "1:1", sx, sy, 34, sh, "RESET_STRETCH", None, accent=COL_AMBER, accent_soft=COL_AMBER_SOFT)
 
+        # 2b. Persistent Left Voxel & Scene Preset Rail (Voxel tools NEVER go away in Kitbash!)
+        lw = 142.0
+        lx = 12.0
+        ltop = sby - 8.0
+        ly_bot = 36.0
+        lh = max(240.0, ltop - ly_bot)
+        KB_STATE.left_rect = (lx, ly_bot, lw, lh)
+        _draw_rect(shader, lx, ly_bot, lw, lh, COL_BG, radius=12.0)
+        _draw_outline(shader, lx, ly_bot, lw, lh, COL_BORDER, radius=12.0)
+
+        ly = ltop - 24.0
+        _draw_text("VOXEL + PRESETS", lx + 10, ly + 4, size=10, col=COL_CYAN)
+        ly -= 24.0
+        hw2 = (lw - 20.0) * 0.5
+        _btn(shader, "mt_vox", "Voxel", lx + 8, ly, hw2, 22, "SET_MODEL_TOOL", "voxel", active=(KB_STATE.modeling_tool == "voxel"), accent=COL_AMBER, accent_soft=COL_AMBER_SOFT)
+        _btn(shader, "mt_kb", "Kitbash", lx + 8 + hw2 + 4, ly, hw2, 22, "SET_MODEL_TOOL", "kitbash", active=(KB_STATE.modeling_tool == "kitbash"), accent=COL_CYAN, accent_soft=COL_CYAN_SOFT)
+        ly -= 24.0
+        _btn(shader, "v_cut", "CUT" if KB_STATE.voxel_cut else "SOLID", lx + 8, ly, hw2, 20, "TOGGLE_VOX_CUT", None, active=KB_STATE.voxel_cut, accent=(1.0, 0.36, 0.38, 1.0), accent_soft=(0.8, 0.22, 0.24, 0.32))
+        _btn(shader, "v_tomesh", "To Mesh", lx + 8 + hw2 + 4, ly, hw2, 20, "VOX_TO_MESH", None)
+        ly -= 24.0
+        vox_shapes = [
+            ("CUBE", "Cube"), ("SLOPE", "Slope"), ("CORNER", "Corner"), ("CYL", "Cylinder"),
+            ("DOME", "Dome"), ("ARCH", "Arch"), ("PIPE", "Pipe"), ("STAIR", "Stair"),
+        ]
+        for vi, (vsid, vslbl) in enumerate(vox_shapes):
+            ci = vi % 2
+            vx = lx + 8 + ci * (hw2 + 4)
+            _btn(shader, f"vs_{vsid}", vslbl, vx, ly, hw2, 19, "SET_VOX_SHAPE", vsid, active=(KB_STATE.modeling_tool == "voxel" and KB_STATE.voxel_shape_id == vsid), accent=COL_AMBER, accent_soft=COL_AMBER_SOFT)
+            if ci == 1:
+                ly -= 21.0
+        ly -= 6.0
+        _draw_divider(shader, lx + 10, ly, lw - 20)
+        ly -= 18.0
+        _draw_text("SCENE PRESETS", lx + 10, ly + 4, size=9, col=COL_MUTED)
+        ly -= 22.0
+        _btn(shader, "pre_save", "+ Save Preset", lx + 8, ly, lw - 16, 21, "SAVE_VOX_PRESET", None, accent=(0.32, 0.96, 0.56, 1.0), accent_soft=(0.16, 0.68, 0.36, 0.34))
+        ly -= 24.0
+        prefab_dir = VOXELBASH_ROOT / "prefabs"
+        if prefab_dir.is_dir():
+            for pf in sorted(prefab_dir.glob("*.glb"))[:8]:
+                if ly < ly_bot + 16:
+                    break
+                sel_p = (KB_STATE.selected_kind == "extra" and KB_STATE.selected_filepath == str(pf))
+                _btn(shader, f"pre_{pf.stem}", pf.stem[:14], lx + 8, ly, lw - 16, 19, "LOAD_VOX_PRESET", str(pf), active=sel_p)
+                ly -= 21.0
+    else:
+        KB_STATE.left_rect = (0, 0, 0, 0)
+
     # 3. Right-Side Glass Studio Dock (wider 300px, rounded corners, generous padding)
     dock_w = 300.0
     dock_x = rw - dock_w - 12.0
@@ -573,8 +627,8 @@ def _draw_2d_hud():
         _draw_text("STEP 1 · PICK GENERATOR FAMILY", dock_x + 10, y + 5, size=10, col=COL_CYAN)
         y -= 22.0
         fams = [
-            ("guns", "Guns"), ("missiles", "Missiles"), ("mechs", "Mechs"),
-            ("tanks", "Tanks"), ("bldgs", "Buildings"), ("city", "City"), ("nature", "Nature"),
+            ("guns", "Guns"), ("missiles", "Missiles"), ("mechs", "Mechs"), ("tanks", "Tanks"),
+            ("ships", "Ships"), ("bldgs", "Buildings"), ("city", "City"), ("nature", "Nature"),
         ]
         fw = (dock_w - 28.0) / 4.0
         for fi, (fid, flbl) in enumerate(fams):
@@ -610,9 +664,19 @@ def _draw_2d_hud():
                 ("apc", "Heavy APC"), ("spg", "Artillery SPG"),
                 ("spaa", "Anti-Air SPAA"), ("atgm", "ATGM 4x4"), ("rocket", "Rocket Truck"),
             ],
+            "ships": [
+                ("interceptor", "Interceptor"), ("fighter", "Fighter"),
+                ("gunship", "Gunship"), ("corvette", "Corvette"),
+                ("frigate", "Frigate"), ("destroyer", "Destroyer"),
+                ("cruiser", "Cruiser"), ("dreadnought", "Dreadnought"),
+                ("space_station", "Space Station"),
+            ],
             "bldgs": list(gbr.GENTROPOLIS_ARCHETYPES),
             "city": [("city_full", "Full Town Grid")],
-            "nature": [(gid, glbl) for gid, glbl, _ in gbr.NATURE_BUILD_GENERATORS],
+            "nature": [
+                ("ff_oak", "FF Oak Tree"), ("ff_spruce", "FF Spruce"),
+                ("ff_pine", "FF Pine"), ("ff_birch", "FF Birch"),
+            ] + [(gid, glbl) for gid, glbl, _ in gbr.NATURE_BUILD_GENERATORS[:6]],
         }
         tlist = type_map.get(KB_STATE.gen_family, [])
         for ti, (tid, tlbl) in enumerate(tlist):
@@ -1081,7 +1145,12 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
 
     def _in_dock(self, mx, my):
         dx, dy, dw, dh = KB_STATE.dock_rect
-        return (dx <= mx <= dx + dw) and (dy <= my <= dy + dh)
+        if (dx <= mx <= dx + dw) and (dy <= my <= dy + dh):
+            return True
+        lx, ly, lw, lh = KB_STATE.left_rect
+        if lw > 0 and (lx <= mx <= lx + lw) and (ly <= my <= ly + lh):
+            return True
+        return False
 
     def invoke(self, context, event):
         global _HUD_HANDLE, _VIEW3D_HANDLE
@@ -1214,11 +1283,60 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
                             KB_STATE.toast(f"Modifier error: {str(exc)[:44]}")
                     else:
                         KB_STATE.toast("Select a mesh in the viewport first!")
+                elif act == "SET_MODEL_TOOL":
+                    KB_STATE.modeling_tool = pay
+                    if pay == "voxel":
+                        _clear_ghost()
+                    KB_STATE.toast(f"Modeling Tool: {pay.upper()}")
+                elif act == "SET_VOX_SHAPE":
+                    KB_STATE.modeling_tool = "voxel"
+                    KB_STATE.voxel_shape_id = pay
+                    _clear_ghost()
+                    KB_STATE.toast(f"Voxel Shape: {pay} ({fmt_grid_size(VB_STATE.grid_size)})")
+                elif act == "TOGGLE_VOX_CUT":
+                    KB_STATE.voxel_cut = not KB_STATE.voxel_cut
+                    KB_STATE.toast(f"Voxel Mode: {'CUT' if KB_STATE.voxel_cut else 'SOLID'}")
+                elif act == "VOX_TO_MESH":
+                    try:
+                        voxel_ops.convert_voxels_to_mesh(context)
+                        KB_STATE.toast("Converted voxels to clean mesh!")
+                    except Exception as exc:
+                        KB_STATE.toast(f"To Mesh: {str(exc)[:44]}")
+                elif act == "SAVE_VOX_PRESET":
+                    pdir = VOXELBASH_ROOT / "prefabs"
+                    pdir.mkdir(parents=True, exist_ok=True)
+                    sel = [o for o in context.selected_objects if o.type == "MESH" and not o.name.startswith("_MKB_")]
+                    if not sel:
+                        sel = [o for o in context.scene.objects if o.type == "MESH" and not o.name.startswith("_MKB_")]
+                    if not sel:
+                        KB_STATE.toast("Build or select a voxel/kitbash assembly first!")
+                    else:
+                        seq = len(list(pdir.glob("preset_*.glb"))) + 1
+                        out_p = pdir / f"preset_{seq:03d}.glb"
+                        while out_p.exists():
+                            seq += 1
+                            out_p = pdir / f"preset_{seq:03d}.glb"
+                        bpy.ops.object.select_all(action="DESELECT")
+                        for o in sel:
+                            o.select_set(True)
+                        context.view_layer.objects.active = sel[0]
+                        bpy.ops.export_scene.gltf(filepath=str(out_p), export_format="GLB", use_selection=True)
+                        KB_STATE.toast(f"Saved Voxel Preset -> prefabs/{out_p.name}")
+                elif act == "LOAD_VOX_PRESET":
+                    pp = Path(pay)
+                    if pp.exists():
+                        KB_STATE.modeling_tool = "kitbash"
+                        KB_STATE.selected_kind = "extra"
+                        KB_STATE.selected_id = pp.stem
+                        KB_STATE.selected_filepath = str(pp)
+                        KB_STATE.selected_label = pp.stem
+                        KB_STATE.toast(f"Armed Preset: {pp.stem} — Click anywhere to stamp!")
                 elif act == "SET_GEN_FAMILY":
                     KB_STATE.gen_family = pay
                     defaults = {
-                        "guns": "battle_rifle", "missiles": "rocket_pod", "mechs": "mech",
-                        "tanks": "mbt", "bldgs": "ranch_house", "city": "city_full", "nature": "pine_tree",
+                        "guns": "battle_rifle", "missiles": "ballistic_missile", "mechs": "mech",
+                        "tanks": "mbt", "ships": "interceptor", "bldgs": "ranch_house",
+                        "city": "city_full", "nature": "ff_oak",
                     }
                     KB_STATE.gen_type = defaults.get(pay, "battle_rifle")
                 elif act == "SET_GEN_TYPE":
@@ -1346,16 +1464,46 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
                         KB_STATE.last_gen_col_name = f"City_s{sd}"
                         KB_STATE.toast(f"City_s{sd}: {res['road_count']} rds, {res['building_count']} bldgs, {res['parking_lot_count']} lots")
                     elif fam == "nature":
-                        fn = dict((k, f) for k, _, f in gbr.NATURE_BUILD_GENERATORS).get(gtype)
-                        if fn:
-                            ob = fn(random.Random(sd), scale=1.0, collection=context.scene.collection)
-                            _normalize_end_to_end(ob, base_sz * 1.5)
-                            ob.location = loc
-                            KB_STATE.last_gen_obj_name = ob.name
-                            KB_STATE.selected_kind = "nature"
-                            KB_STATE.selected_id = gtype
-                            KB_STATE.selected_label = gtype
-                            KB_STATE.toast(f"Generated {ob.name} (Seed {sd})")
+                        if gtype.startswith("ff_"):
+                            out_tree = gbr.generate_foliageforge_tree(gtype, seed=sd)
+                            if out_tree:
+                                ob = gbr.spawn_external_mesh(context, out_tree, f"FF_{gtype}_s{sd}", base_sz * 3.0, loc)
+                                if ob:
+                                    KB_STATE.last_gen_obj_name = ob.name
+                                KB_STATE.selected_kind = "extra"
+                                KB_STATE.selected_id = out_tree.stem
+                                KB_STATE.selected_filepath = str(out_tree)
+                                KB_STATE.selected_label = f"{gtype} s{sd}"
+                                KB_STATE.toast(f"Generated FoliageForge {gtype} s{sd}!")
+                            else:
+                                KB_STATE.toast(f"FoliageForge unavailable for {gtype}")
+                        else:
+                            fn = dict((k, f) for k, _, f in gbr.NATURE_BUILD_GENERATORS).get(gtype)
+                            if fn:
+                                ob = fn(random.Random(sd), scale=1.0, collection=context.scene.collection)
+                                _normalize_end_to_end(ob, base_sz * 1.5)
+                                ob.location = loc
+                                KB_STATE.last_gen_obj_name = ob.name
+                                KB_STATE.selected_kind = "nature"
+                                KB_STATE.selected_id = gtype
+                                KB_STATE.selected_label = gtype
+                                KB_STATE.toast(f"Generated {ob.name} (Seed {sd})")
+                    elif fam == "ships":
+                        out_obj = gbr.generate_paladin_asset(gtype, seed=sd)
+                        if out_obj:
+                            sz = base_sz * (6.0 if gtype in ("cruiser", "dreadnought", "space_station") else 4.0)
+                            ob = gbr.spawn_external_mesh(context, out_obj, f"VL_{gtype}_s{sd}", sz, loc)
+                            if ob:
+                                KB_STATE.last_gen_obj_name = ob.name
+                                if not KB_STATE.bound_hull_name:
+                                    KB_STATE.bound_hull_name = ob.name
+                            KB_STATE.selected_kind = "extra"
+                            KB_STATE.selected_id = out_obj.stem
+                            KB_STATE.selected_filepath = str(out_obj)
+                            KB_STATE.selected_label = f"{gtype} s{sd}"
+                            KB_STATE.toast(f"Generated VoidLancer {gtype} s{sd} ({fmt_grid_size(sz)})")
+                        else:
+                            KB_STATE.toast(f"VoidLancer build failed for {gtype}")
                     elif fam == "bldgs":
                         out_obj = gbr.generate_gentropolis_building(gtype, seed=sd, detail=0)
                         if out_obj:
@@ -1553,7 +1701,19 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
 
             res = _raycast_surface(context, mx, my)
             if res is not None:
-                _stamp_selected_part(context, res[0], res[1])
+                if KB_STATE.dock_mode == "parts" and KB_STATE.modeling_tool == "voxel":
+                    # Stamp voxel directly from the unified Modeling workspace!
+                    g = float(VB_STATE.grid_size)
+                    pos_v = res[0] + res[1].normalized() * (g * 0.5)
+                    snapped = Vector((round(pos_v.x / g) * g, round(pos_v.y / g) * g, round(pos_v.z / g) * g))
+                    bpy.ops.mesh.primitive_cube_add(size=g, location=snapped)
+                    v_ob = context.active_object
+                    if v_ob:
+                        v_ob.name = f"VB_{KB_STATE.voxel_shape_id}_{len(bpy.data.objects)}"
+                        KB_STATE.placed_stack.append([v_ob.name])
+                        KB_STATE.toast(f"Placed {KB_STATE.voxel_shape_id} ({fmt_grid_size(g)})")
+                else:
+                    _stamp_selected_part(context, res[0], res[1])
                 if context.area:
                     context.area.tag_redraw()
             return {"RUNNING_MODAL"}

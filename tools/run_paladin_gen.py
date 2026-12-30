@@ -211,6 +211,34 @@ def gen_munition(kind: str, seed: int, out_obj: Path, cls_pref: str = ""):
     print(f"[Paladin3] Generated Ballistic Munition ({mid}, {len(F)} tris) -> {out_obj}")
 
 
+def gen_voidlancer_ship(kind: str, seed: int, out_obj: Path):
+    vl_fleet = Path(r"K:\projects\voidlancer\fleet")
+    sys.path.insert(0, str(vl_fleet))
+    os.chdir(str(vl_fleet))
+    from kitbash import ship as vl_ship
+
+    class_map = {
+        "interceptor": "INTERCEPTOR",
+        "fighter": "FIGHTER",
+        "gunship": "GUNSHIP",
+        "corvette": "CORVETTE",
+        "frigate": "FRIGATE",
+        "destroyer": "DESTROYER",
+        "cruiser": "CRUISER",
+        "dreadnought": "DREADNOUGHT",
+    }
+    if kind == "space_station":
+        hull = vl_ship.generate_station(seed)
+        lbl = "station"
+    else:
+        scls = class_map.get(kind, "FIGHTER")
+        hull = vl_ship.generate(seed, ship_class=scls)
+        lbl = scls
+    out_obj.parent.mkdir(parents=True, exist_ok=True)
+    out_obj.write_text(hull.mesh.obj_text(), encoding="utf-8")
+    print(f"[VoidLancer] Generated {lbl} (seed={seed}, {hull.mesh.tri_count()} tris) -> {out_obj}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kind", required=True)
@@ -234,6 +262,8 @@ def main():
         gen_missile(a.kind, a.seed, out_obj, cls_pref=a.cls, maker_pref=a.maker)
     elif a.kind in ("ballistic_missile", "atgm_round", "artillery_shell", "micro_rocket"):
         gen_munition(a.kind, a.seed, out_obj, cls_pref=a.cls)
+    elif a.kind in ("interceptor", "fighter", "gunship", "corvette", "frigate", "destroyer", "cruiser", "dreadnought", "space_station"):
+        gen_voidlancer_ship(a.kind, a.seed, out_obj)
     else:
         raise SystemExit(f"Unknown generator kind: {a.kind}")
 

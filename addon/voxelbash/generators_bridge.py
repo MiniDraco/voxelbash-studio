@@ -196,7 +196,44 @@ NATURE_BUILD_GENERATORS = [
 
 
 GENTROPOLIS_ROOT = Path(r"K:\projects\gentropolis")
+FOLIAGEFORGE_ROOT = Path(r"K:\projects\foliageforge")
 PALADIN_RUNNER = Path(__file__).resolve().parents[2] / "tools" / "run_paladin_gen.py"
+
+FOLIAGEFORGE_SPECIES = {
+    "ff_oak": ("wp-quercus-robur", "oak"),
+    "ff_spruce": ("wp-picea-abies", "spruce"),
+    "ff_pine": ("wp-pinus-sylvestris", "pine"),
+    "ff_birch": ("wp-betula-pendula", "birch"),
+}
+
+
+def generate_foliageforge_tree(kind: str, seed: int = 1) -> Path | None:
+    """Generate a botanical tree via K:\\projects\\foliageforge read-only into voxelbash/generated/foliageforge/."""
+    if not FOLIAGEFORGE_ROOT.exists():
+        return None
+    preset_id, kw = FOLIAGEFORGE_SPECIES.get(kind, ("wp-quercus-robur", "oak"))
+    out_dir = GENERATED_OUT / "foliageforge"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_stem = out_dir / f"{kind}_s{seed}"
+    out_glb = out_stem.with_suffix(".glb")
+    if out_glb.exists() and out_glb.stat().st_size > 1024:
+        return out_glb
+    py = _find_external_python()
+    cmd = [py, "-m", "foliageforge", "grow", preset_id, "--out", str(out_stem), "--seed", str(int(seed)), "--leaf-budget", "4000"]
+    try:
+        subprocess.run(cmd, cwd=str(FOLIAGEFORGE_ROOT), capture_output=True, text=True, timeout=60)
+    except Exception:
+        pass
+    if out_glb.exists() and out_glb.stat().st_size > 1024:
+        return out_glb
+    # Graceful fallback to pre-baked FoliageForge GLBs in K:\projects\foliageforge\out\
+    prebaked = FOLIAGEFORGE_ROOT / "out"
+    if prebaked.is_dir():
+        matches = sorted(p for p in prebaked.glob("*.glb") if kw in p.stem.lower())
+        pool = matches or sorted(prebaked.glob("*.glb"))
+        if pool:
+            return pool[int(seed) % len(pool)]
+    return None
 
 GENTROPOLIS_ARCHETYPES = [
     ("ranch_house", "Ranch House"),
