@@ -29,6 +29,7 @@ from mathutils import Euler, Vector
 from . import machine_kitbash as mkb
 from . import generators_bridge as gbr
 from . import city_junction as cjun
+from . import godot_unit_export as gunit
 from . import thumb_baker
 from . import voxel_ops
 from .state import STATE as VB_STATE, fmt_grid_size
@@ -114,6 +115,8 @@ class _KitbashStudioState:
         self.random_seed = True      # Checkbox: pick a fresh random seed on every Generate click
         self.last_gen_obj_name = ""  # Track unsaved preview so rapid-fire Generate deletes it first
         self.last_gen_col_name = ""  # Track unsaved generated city collection
+        self.bound_hull_name = ""    # Active Tank/Mech/Hull target for weapon binding
+        self.unit_fire_type = "HOMING_MISSILE"
         self.active_fk_tool = ""     # Active ForgeKit WorkSpace Tool id
         # Infinite-recursion Voxel-Matched Scale: effective size = VB_STATE.grid_size * scale_mult
         self.scale_mult = 1.0
@@ -664,6 +667,17 @@ def _draw_2d_hud():
         )
         y -= 18.0
         _draw_text("Generate replaces preview & bumps seed · Save keeps", dock_x + 10, y, size=9, col=COL_MUTED)
+        y -= 12.0
+        _draw_divider(shader, dock_x + 10.0, y, dock_w - 20.0)
+        y -= 18.0
+        hull_lbl = KB_STATE.bound_hull_name[:16] if KB_STATE.bound_hull_name else "Auto/Selected"
+        _draw_text(f"GODOT UNIT RIG · Hull: {hull_lbl}", dock_x + 10, y + 4, size=9, col=COL_CYAN)
+        y -= 21.0
+        _btn(shader, "u_ft", f"Fire: {KB_STATE.unit_fire_type[:12]}", dock_x + 8, y, pw, 20, "CYCLE_FIRE_TYPE", None, accent=COL_AMBER, accent_soft=COL_AMBER_SOFT)
+        _btn(shader, "u_sethull", "Set Hull", dock_x + 8 + pw + 6, y, pw, 20, "SET_UNIT_HULL", None)
+        y -= 23.0
+        _btn(shader, "u_bind", "Bind Weapon -> Hull", dock_x + 8, y, pw, 22, "BIND_WEAPON_HULL", None, accent=(0.78, 0.52, 1.0, 1.0), accent_soft=(0.55, 0.30, 0.85, 0.34))
+        _btn(shader, "u_exp", "Export Godot Unit", dock_x + 8 + pw + 6, y, pw, 22, "EXPORT_GODOT_UNIT", None, accent=(0.32, 0.96, 0.56, 1.0), accent_soft=(0.16, 0.68, 0.36, 0.36))
     else:
         _draw_text("PARTS BIN (~159k PARTS · SCROLL)", dock_x + 10, y + 5, size=10, col=COL_MUTED)
         y -= 24.0
@@ -1211,6 +1225,42 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
                     KB_STATE.gen_size = pay
                 elif act == "SET_GEN_MAKER":
                     KB_STATE.gen_maker = pay
+                elif act == "CYCLE_FIRE_TYPE":
+                    idx_f = (gunit.FIRE_TYPES.index(KB_STATE.unit_fire_type) + 1) % len(gunit.FIRE_TYPES)
+                    KB_STATE.unit_fire_type = gunit.FIRE_TYPES[idx_f]
+                    KB_STATE.toast(f"Godot Weapon Fire Type: {KB_STATE.unit_fire_type}")
+                elif act == "SET_UNIT_HULL":
+                    ob = bpy.data.objects.get(KB_STATE.last_gen_obj_name) if KB_STATE.last_gen_obj_name else context.active_object
+                    if ob and ob.type == "MESH":
+                        KB_STATE.bound_hull_name = ob.name
+                        # Lock hull so generating a weapon next won't delete the tank!
+                        if KB_STATE.last_gen_obj_name == ob.name:
+                            KB_STATE.last_gen_obj_name = ""
+                        KB_STATE.toast(f"Locked Unit Hull: {ob.name} — Now generate/pick a weapon & Bind!")
+                    else:
+                        KB_STATE.toast("Generate or select a Tank/Mech hull first!")
+                elif act == "BIND_WEAPON_HULL":
+                    hull = bpy.data.objects.get(KB_STATE.bound_hull_name) if KB_STATE.bound_hull_name else None
+                    weapon = bpy.data.objects.get(KB_STATE.last_gen_obj_name) if KB_STATE.last_gen_obj_name else None
+                    sel_meshes = [o for o in context.selected_objects if o.type == "MESH" and not o.name.startswith("_MKB_")]
+                    if hull is None and len(sel_meshes) >= 2:
+                        hull = context.active_object if context.active_object in sel_meshes else sel_meshes[0]
+                        weapon = next((o for o in sel_meshes if o != hull), None)
+                    elif hull is not None and (weapon is None or weapon == hull):
+                        weapon = next((o for o in sel_meshes if o != hull), None)
+                    if hull is None or weapon is None or hull == weapon:
+                        KB_STATE.toast("Click 'Set Hull' on your Tank, then generate/select a Weapon & click Bind!")
+                    else:
+                        info = gunit.bind_weapon_to_hull(context, hull, weapon, fire_type=KB_STATE.unit_fire_type)
+                        KB_STATE.last_gen_obj_name = ""  # Mounted weapon stays permanently bound!
+                        KB_STATE.toast(f"Bound {info['weapon']} -> {info['hull']} ({info['pivot']}, {info['fire_type']})")
+                elif act == "EXPORT_GODOT_UNIT":
+                    hull = bpy.data.objects.get(KB_STATE.bound_hull_name) if KB_STATE.bound_hull_name else context.active_object
+                    if hull is None:
+                        KB_STATE.toast("Select or set a Tank/Unit hull first!")
+                    else:
+                        res = gunit.export_godot_unit(context, hull, fire_type_override=KB_STATE.unit_fire_type)
+                        KB_STATE.toast(f"Exported Godot Unit -> exports/godot_units/{res['unit_name']}/ ({len(res['mounts'])} mounts)")
                 elif act == "TOGGLE_RANDOM_SEED":
                     KB_STATE.random_seed = not KB_STATE.random_seed
                     KB_STATE.toast(f"Random Seed on Generate: {'ON' if KB_STATE.random_seed else 'OFF'}")
@@ -1326,6 +1376,8 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
                             ob = gbr.spawn_external_mesh(context, out_obj, f"P3_{gtype}_s{sd}", sz, loc)
                             if ob:
                                 KB_STATE.last_gen_obj_name = ob.name
+                                if fam in ("tanks", "mechs") and not KB_STATE.bound_hull_name:
+                                    KB_STATE.bound_hull_name = ob.name
                             KB_STATE.selected_kind = "extra"
                             KB_STATE.selected_id = out_obj.stem
                             KB_STATE.selected_filepath = str(out_obj)
