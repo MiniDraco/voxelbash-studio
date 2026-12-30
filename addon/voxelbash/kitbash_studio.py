@@ -672,7 +672,10 @@ def _draw_2d_hud():
                 ("space_station", "Space Station"),
             ],
             "bldgs": list(gbr.GENTROPOLIS_ARCHETYPES),
-            "city": [("city_full", "Full Town Grid")],
+            "city": [
+                ("small", "Small 160m"), ("medium", "Med 260m"),
+                ("large", "Large 400m"), ("mega", "Mega 600m"),
+            ],
             "nature": [
                 ("ff_oak", "FF Oak Tree"), ("ff_spruce", "FF Spruce"),
                 ("ff_pine", "FF Pine"), ("ff_birch", "FF Birch"),
@@ -1336,7 +1339,7 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
                     defaults = {
                         "guns": "battle_rifle", "missiles": "ballistic_missile", "mechs": "mech",
                         "tanks": "mbt", "ships": "interceptor", "bldgs": "ranch_house",
-                        "city": "city_full", "nature": "ff_oak",
+                        "city": "medium", "nature": "ff_oak",
                     }
                     KB_STATE.gen_type = defaults.get(pay, "battle_rifle")
                 elif act == "SET_GEN_TYPE":
@@ -1460,9 +1463,10 @@ class VOXELBASH_OT_KitbashStudio(bpy.types.Operator):
 
                     # 3. Generate & spawn the next one cleanly
                     if fam == "city":
-                        res = cjun.generate_city_scene(context, seed=sd, size=160, scale_m=1.0, max_buildings=64)
+                        c_sz, c_max, c_lbl = cjun.CITY_SIZES.get(gtype, (260, 180, "Med 260m"))
+                        res = cjun.generate_city_scene(context, seed=sd, size=c_sz, scale_m=1.0, max_buildings=c_max)
                         KB_STATE.last_gen_col_name = f"City_s{sd}"
-                        KB_STATE.toast(f"City_s{sd}: {res['road_count']} rds, {res['building_count']} bldgs, {res['parking_lot_count']} lots")
+                        KB_STATE.toast(f"City {c_lbl} s{sd}: {res['road_count']} rds, {res['building_count']} bldgs, {res['parking_lot_count']} lots")
                     elif fam == "nature":
                         if gtype.startswith("ff_"):
                             out_tree = gbr.generate_foliageforge_tree(gtype, seed=sd)
