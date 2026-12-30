@@ -63,8 +63,8 @@ TRUE_TARGET_WIDTH_M = {
     "bigbox": 52.0,
 }
 
-FACING_TO_YAW = {"N": 0.0, "E": -math.pi * 0.5, "S": math.pi, "W": math.pi * 0.5}
-FACING_VEC = {"N": (0.0, 1.0), "S": (0.0, -1.0), "E": (1.0, 0.0), "W": (-1.0, 0.0)}
+FACING_TO_YAW = {"N": math.pi, "E": -math.pi * 0.5, "S": 0.0, "W": math.pi * 0.5}
+FACING_VEC = {"N": (0.0, -1.0), "S": (0.0, 1.0), "E": (1.0, 0.0), "W": (-1.0, 0.0)}
 
 
 def ensure_saved_dirs():
@@ -155,9 +155,50 @@ def _make_flat_mesh(name: str, rects: list[tuple[float, float, float, float, flo
 
 
 def _load_proto_true_scale(context, asset_path: Path, col, is_custom: bool) -> tuple[bpy.types.Mesh, tuple[float, float, float]] | None:
-    """Import mesh once at its TRUE real-world target width (grounded at Z=0, centered XY, zero missing textures)."""
-    target_w = 15.0 if is_custom else TRUE_TARGET_WIDTH_M.get(asset_path.stem, 18.0)
-    ob_tmp = gbr.spawn_external_mesh(context, asset_path, f"_CityProto_{asset_path.stem}", target_w, Vector((0, 0, 0)), collection=col, apply_mat=False)
+    """Import mesh once at TRUE 1:1 RAW METRES, stripping Gentropolis baked `site_*` parking slabs so buildings never shrink!"""
+    if is_custom or asset_path.suffix.lower() != ".obj":
+        target_w = 15.0 if is_custom else TRUE_TARGET_WIDTH_M.get(asset_path.stem, 18.0)
+        ob_tmp = gbr.spawn_external_mesh(context, asset_path, f"_CityProto_{asset_path.stem}", target_w, Vector((0, 0, 0)), collection=col, apply_mat=False)
+    else:
+        before = set(bpy.data.objects)
+        bpy.ops.wm.obj_import(filepath=str(asset_path))
+        imported = [o for o in bpy.data.objects if o not in before]
+        # Strip baked `site_*` ground/parking slabs & wheel stops so ONLY the real 1:1 building remains!
+        keep_meshes = []
+        for o in imported:
+            low = o.name.lower()
+            if o.type != "MESH" or low.startswith(("site_", "wheel_stop")):
+                bpy.data.objects.remove(o, do_unlink=True)
+            else:
+                mw = o.matrix_world.copy()
+                o.parent = None
+                o.matrix_world = mw
+                keep_meshes.append(o)
+        if not keep_meshes:
+            return None
+        ob_tmp = keep_meshes[0]
+        if len(keep_meshes) > 1:
+            bpy.ops.object.select_all(action="DESELECT")
+            for m in keep_meshes:
+                m.select_set(True)
+            context.view_layer.objects.active = ob_tmp
+            bpy.ops.object.join()
+        bpy.ops.object.select_all(action="DESELECT")
+        ob_tmp.select_set(True)
+        context.view_layer.objects.active = ob_tmp
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        # Center XY and rest base cleanly at Z=0 WITHOUT changing true metre scale!
+        pts0 = [v.co for v in ob_tmp.data.vertices]
+        if pts0:
+            cx = (min(p.x for p in pts0) + max(p.x for p in pts0)) * 0.5
+            cy = (min(p.y for p in pts0) + max(p.y for p in pts0)) * 0.5
+            mz = min(p.z for p in pts0)
+            for v in ob_tmp.data.vertices:
+                v.co.x -= cx
+                v.co.y -= cy
+                v.co.z -= mz
+            ob_tmp.data.update()
+
     if ob_tmp is None:
         return None
     for mat in ob_tmp.data.materials:
@@ -167,8 +208,8 @@ def _load_proto_true_scale(context, asset_path: Path, col, is_custom: bool) -> t
                     if node.image is None or not node.image.has_data:
                         mat.node_tree.nodes.remove(node)
     pts = [v.co for v in ob_tmp.data.vertices]
-    dx = max(p.x for p in pts) - min(p.x for p in pts) if pts else target_w
-    dy = max(p.y for p in pts) - min(p.y for p in pts) if pts else target_w
+    dx = max(p.x for p in pts) - min(p.x for p in pts) if pts else 15.0
+    dy = max(p.y for p in pts) - min(p.y for p in pts) if pts else 15.0
     dz = max(p.z for p in pts) - min(p.z for p in pts) if pts else 6.0
     mesh_data = ob_tmp.data
     bpy.data.objects.remove(ob_tmp, do_unlink=True)
