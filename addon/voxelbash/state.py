@@ -30,8 +30,11 @@ class VoxelBashState:
         self.grid_morph_dir = 0
         self.grid_prev_size = 1.0
 
-        # Active tool mode: 'PLACE', 'LINE', 'SELECT'
+        # Active tool mode: 'PLACE', 'LINE', 'SHAPE', 'CURVE', 'PREFAB', 'SELECT', 'KITBASH'
         self.tool_mode = "PLACE"
+        # Unified single-UI Right Drawer: '' (closed) | 'parts' | 'generators' | 'cad'
+        self.right_drawer = ""
+        self.right_drawer_rect = (0.0, 0.0, 0.0, 0.0)
 
         # Active shape & Solid/Cut mode
         self.shape_index = 0

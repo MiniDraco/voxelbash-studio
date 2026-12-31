@@ -13,6 +13,8 @@ from . import curve_ops
 from . import nurbs_ops
 from . import prefab_ops
 from . import texture_ops
+from . import unified_drawer as udrawer
+from . import kitbash_studio as ks
 
 _DRAW_HANDLE_3D = None
 _DRAW_HANDLE_2D = None
@@ -150,6 +152,7 @@ class VOXELBASH_OT_StartStudio(bpy.types.Operator):
             STATE.line_start = None
             STATE.line_preview_cells.clear()
             STATE.shape_origin = None
+            ks._clear_ghost()
             STATE.shape_preview_cells.clear()
             STATE.circle_smooth_cyl_radius = 0.0
             if pay == "CURVE":
@@ -232,6 +235,9 @@ class VOXELBASH_OT_StartStudio(bpy.types.Operator):
             STATE.show_toast("CUT Mode (Boolean Carve)" if STATE.cut_mode else "SOLID Mode")
         elif act == "SET_SHAPE":
             STATE.shape_index = int(pay)
+            if STATE.tool_mode == "KITBASH":
+                STATE.tool_mode = "PLACE"
+                ks._clear_ghost()
             STATE.show_toast(shapes.SHAPE_META[STATE.shape_id]["label"])
         elif act == "PUSH_PULL":
             voxel_ops.push_pull_selection(pay)
@@ -339,32 +345,22 @@ class VOXELBASH_OT_StartStudio(bpy.types.Operator):
             voxel_ops.convert_to_clean_mesh(context)
         elif act == "EXPORT_GODOT":
             voxel_ops.export_godot_glb(context)
+        elif act == "TOGGLE_DRAWER":
+            if STATE.right_drawer == pay:
+                STATE.right_drawer = ""
+                if STATE.tool_mode == "KITBASH":
+                    STATE.tool_mode = "PLACE"
+                ks._clear_ghost()
+            else:
+                STATE.right_drawer = pay
+                if pay != "parts":
+                    ks._clear_ghost()
+            STATE.show_toast(f"Drawer: {STATE.right_drawer.upper() if STATE.right_drawer else 'CLOSED'}")
         elif act in ("OPEN_KITBASH", "OPEN_GENERATORS", "OPEN_FORGEKIT"):
-            # Stay inside the clean fullscreen Studio viewport — NEVER exit to standard Blender UI!
-            from . import kitbash_studio as ks
-            ks.KB_STATE.dock_mode = {
-                "OPEN_KITBASH": "parts",
-                "OPEN_GENERATORS": "generators",
-                "OPEN_FORGEKIT": "forgekit",
-            }[act]
-            self._finish(context, restore_blender_ui=False)
-            def _enter_kitbash_studio():
-                try:
-                    wm = bpy.context.window_manager
-                    if wm and wm.windows:
-                        win = wm.windows[0]
-                        for area in win.screen.areas:
-                            if area.type == "VIEW_3D":
-                                reg = next((r for r in area.regions if r.type == "WINDOW"), None)
-                                if reg:
-                                    with bpy.context.temp_override(window=win, area=area, region=reg):
-                                        bpy.ops.voxelbash.kitbash_studio("INVOKE_DEFAULT")
-                                    break
-                except Exception as exc:
-                    print("[VoxelBash] Extras Studio launch warning:", exc)
-                return None
-            bpy.app.timers.register(_enter_kitbash_studio, first_interval=0.03)
-            return "EXIT"
+            STATE.right_drawer = {"OPEN_KITBASH": "parts", "OPEN_GENERATORS": "generators", "OPEN_FORGEKIT": "cad"}[act]
+            if STATE.right_drawer != "parts":
+                ks._clear_ghost()
+            STATE.show_toast(f"Drawer: {STATE.right_drawer.upper()}")
         elif act == "TOGGLE_UI":
             self._finish(context, restore_blender_ui=True)
             return "EXIT"
@@ -393,15 +389,23 @@ class VOXELBASH_OT_StartStudio(bpy.types.Operator):
             self._finish(context, restore_blender_ui=False)
             return {"FINISHED"}
 
-        # 60fps animation tick
+        # 60fps animation tick + lazy thumbnail baking for embedded Parts drawer
         if event.type == "TIMER":
             STATE.tick()
+            if STATE.right_drawer == "parts" and ks.KB_STATE.pending_thumbs:
+                ks.KB_STATE.bake_pending_thumbs(max_per_tick=3)
             _tag_redraw(context)
             return {"PASS_THROUGH"}
 
-        # True Infinite Scroll Zoom (never locks out on micro-voxels!)
+        # Scroll over Right Drawer -> scroll Kitbash thumbnail grid; otherwise True Infinite Scroll Zoom!
         if event.type in {"WHEELUPMOUSE", "WHEELDOWNMOUSE"}:
             _a, _reg, rv3d = voxel_ops.get_active_view3d_region(context)
+            mx_w = (event.mouse_x - _reg.x) if _reg is not None else event.mouse_region_x
+            my_w = (event.mouse_y - _reg.y) if _reg is not None else event.mouse_region_y
+            if STATE.right_drawer == "parts" and udrawer.in_drawer(mx_w, my_w):
+                ks.KB_STATE.scroll_row = max(0, ks.KB_STATE.scroll_row + (-1 if event.type == "WHEELUPMOUSE" else 1))
+                _tag_redraw(context)
+                return {"RUNNING_MODAL"}
             if rv3d is not None:
                 from mathutils import Vector
                 if event.type == "WHEELUPMOUSE":
@@ -568,6 +572,16 @@ class VOXELBASH_OT_StartStudio(bpy.types.Operator):
                     voxel_ops.compute_shape_preview(STATE.shape_origin, pos, STATE.grid_size)
             else:
                 STATE.ghost_valid = False
+            # Update live 3D Kitbash ghost when in KITBASH stamp mode
+            if STATE.tool_mode == "KITBASH":
+                ks.KB_STATE.mouse = (mx, my)
+                ks.KB_STATE.bypass_snap = bool(event.alt)
+                if hov_btn is not None or udrawer.in_drawer(mx, my):
+                    ks.KB_STATE.hover_hit = None
+                else:
+                    kres = ks._raycast_surface(context, mx, my)
+                    ks.KB_STATE.hover_hit = (kres[0], kres[1]) if kres else None
+                ks._update_ghost_transform(context)
             _tag_redraw(context)
             return {"RUNNING_MODAL"}
 
@@ -647,7 +661,16 @@ class VOXELBASH_OT_StartStudio(bpy.types.Operator):
 
         # Left Mouse Click
         if event.type == "LEFTMOUSE" and event.value == "PRESS":
-            # 0. Alt+LMB -> Orbit Camera | Alt+Shift+LMB -> Pan Camera (works without middle mouse!)
+            # 0a. Embedded Right Drawer button click (Parts | Generators | CAD)
+            dbtn = udrawer.hit_test_drawer(mx, my)
+            if dbtn is not None:
+                udrawer.handle_drawer_action(context, dbtn["action"], dbtn["payload"])
+                _tag_redraw(context)
+                return {"RUNNING_MODAL"}
+            if udrawer.in_drawer(mx, my):
+                return {"RUNNING_MODAL"}
+
+            # 0b. Alt+LMB -> Orbit Camera | Alt+Shift+LMB -> Pan Camera (works without middle mouse!)
             if event.alt and hov_btn is None:
                 STATE.cam_nav_mode = "PAN" if event.shift else "ORBIT"
                 STATE.cam_nav_last_2d = (mx, my)
@@ -658,6 +681,18 @@ class VOXELBASH_OT_StartStudio(bpy.types.Operator):
                 res = self._handle_hud_action(context, hov_btn)
                 if res == "EXIT":
                     return {"FINISHED"}
+                _tag_redraw(context)
+                return {"RUNNING_MODAL"}
+
+            # 1b. ForgeKit CAD viewport pass-through when CAD drawer + ForgeKit tool active
+            if STATE.right_drawer == "cad" and ks.KB_STATE.active_fk_tool:
+                return {"PASS_THROUGH"}
+
+            # 1c. Kitbash stamp click when a Kitbash part is armed
+            if STATE.tool_mode == "KITBASH":
+                kres = ks._raycast_surface(context, mx, my)
+                if kres is not None:
+                    ks._stamp_selected_part(context, kres[0], kres[1])
                 _tag_redraw(context)
                 return {"RUNNING_MODAL"}
 

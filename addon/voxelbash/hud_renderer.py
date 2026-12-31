@@ -212,16 +212,16 @@ def _draw_top_bar(shader, region_w, region_h):
     _draw_pill_button(shader, "to_mesh", "To Mesh", right_x - mesh_w, btn_y, mesh_w, btn_h, "TO_MESH", None, accent=(1.0, 0.64, 0.22, 1.0), accent_soft=(0.95, 0.55, 0.16, 0.26))
     right_x -= (mesh_w + 5.0)
 
-    fk_w = 56.0
-    _draw_pill_button(shader, "open_forgekit", "CAD", right_x - fk_w, btn_y, fk_w, btn_h, "OPEN_FORGEKIT", None, accent=(0.78, 0.52, 1.0, 1.0), accent_soft=(0.55, 0.30, 0.85, 0.32))
+    fk_w = 46.0
+    _draw_pill_button(shader, "open_forgekit", "CAD", right_x - fk_w, btn_y, fk_w, btn_h, "TOGGLE_DRAWER", "cad", active=(STATE.right_drawer == "cad"), accent=(0.78, 0.52, 1.0, 1.0), accent_soft=(0.55, 0.30, 0.85, 0.32))
     right_x -= (fk_w + 5.0)
 
-    gn_w = 90.0
-    _draw_pill_button(shader, "open_generators", "Game Assets", right_x - gn_w, btn_y, gn_w, btn_h, "OPEN_GENERATORS", None, accent=(1.0, 0.68, 0.24, 1.0), accent_soft=(0.90, 0.55, 0.16, 0.28))
+    gn_w = 48.0
+    _draw_pill_button(shader, "open_generators", "Gen", right_x - gn_w, btn_y, gn_w, btn_h, "TOGGLE_DRAWER", "generators", active=(STATE.right_drawer == "generators"), accent=(1.0, 0.68, 0.24, 1.0), accent_soft=(0.90, 0.55, 0.16, 0.28))
     right_x -= (gn_w + 5.0)
 
-    pt_w = 66.0
-    _draw_pill_button(shader, "open_kitbash", "Kitbash", right_x - pt_w, btn_y, pt_w, btn_h, "OPEN_KITBASH", None, active=True, accent=COL_CYAN, accent_soft=COL_CYAN_SOFT)
+    pt_w = 54.0
+    _draw_pill_button(shader, "open_kitbash", "Parts", right_x - pt_w, btn_y, pt_w, btn_h, "TOGGLE_DRAWER", "parts", active=(STATE.right_drawer == "parts"), accent=COL_CYAN, accent_soft=COL_CYAN_SOFT)
     right_x -= (pt_w + 5.0)
 
     save_w = 54.0
@@ -771,6 +771,14 @@ def draw_2d_callback():
 
     _draw_color_palette_bar(shader, region.width)
     _draw_bottom_hints_and_toast(shader, region.width)
+
+    # Unified Single-UI Right Drawer (Parts 159k | Generators | ForgeKit CAD) — zero layered second window!
+    if STATE.right_drawer:
+        from . import unified_drawer as ud
+        img_shader = gpu.shader.from_builtin("IMAGE")
+        ud.draw_embedded_right_drawer(shader, img_shader, region.width, region.height, STATE.right_drawer)
+    else:
+        STATE.right_drawer_rect = (0.0, 0.0, 0.0, 0.0)
 
     gpu.state.line_width_set(1.0)
     gpu.state.blend_set("NONE")
