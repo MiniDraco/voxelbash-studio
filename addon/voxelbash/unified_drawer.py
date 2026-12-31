@@ -222,14 +222,40 @@ def draw_embedded_right_drawer(shader, img_shader, rw: float, rh: float, mode: s
             ks._btn(shader, "u_exp", "Export Godot Unit", dock_x + 8 + pw + 6, y, pw, 21, "EXPORT_GODOT_UNIT", None, accent=(0.32, 0.96, 0.56, 1.0), accent_soft=(0.16, 0.68, 0.36, 0.36))
 
     else:
-        # PARTS 159K DRAWER (Visual 3-column thumbnail grid + inline 1:1 voxel scale controls)
-        ks._btn(shader, "kb_sz_dn", "-", dock_x + 8, y, 20, 20, "KB_SIZE", -1)
-        ks._draw_text(f"Prop {KB.scale_mult:g}x ({fmt_grid_size(KB.spawn_size)})", dock_x + 32, y + 5, size=10, col=ks.COL_TEXT)
-        ks._btn(shader, "kb_sz_up", "+", dock_x + 150, y, 20, 20, "KB_SIZE", +1)
-        ks._btn(shader, "kb_snap", "Snap" if KB.voxel_snap else "Free", dock_x + 176, y, 48, 20, "KB_SNAP", None, active=KB.voxel_snap)
-        ks._btn(shader, "kb_spin", f"{int(KB.spin_deg)}°", dock_x + 228, y, 36, 20, "KB_SPIN", 45.0)
-        ks._btn(shader, "kb_rst", "1:1", dock_x + 268, y, 28, 20, "KB_RST", None, accent=ks.COL_AMBER, accent_soft=ks.COL_AMBER_SOFT)
-        y -= 24.0
+        # PARTS 159K DRAWER — Alignment, 3-Axis Rotation, Pivot/Sink, Spacing & Stretch Toolbox!
+        # Row 1: 3-Axis Rotation (RX / RY / RZ) + Step (90°/15°) + Reset
+        ks._btn(shader, "kb_rx", f"RX {int(KB.rot_x)}°", dock_x + 8, y, 56, 20, "KB_ROT", "X", active=(KB.rot_x != 0), accent=(1.0, 0.48, 0.48, 1.0), accent_soft=(0.8, 0.25, 0.25, 0.30))
+        ks._btn(shader, "kb_ry", f"RY {int(KB.rot_y)}°", dock_x + 68, y, 56, 20, "KB_ROT", "Y", active=(KB.rot_y != 0), accent=(0.42, 0.95, 0.56, 1.0), accent_soft=(0.20, 0.72, 0.36, 0.30))
+        ks._btn(shader, "kb_rz", f"RZ {int(KB.rot_z)}°", dock_x + 128, y, 56, 20, "KB_ROT", "Z", active=(KB.rot_z != 0), accent=ks.COL_CYAN, accent_soft=ks.COL_CYAN_SOFT)
+        ks._btn(shader, "kb_rstep", f"{int(KB.rot_step)}°", dock_x + 188, y, 44, 20, "KB_ROT_STEP", None, accent=ks.COL_AMBER, accent_soft=ks.COL_AMBER_SOFT)
+        ks._btn(shader, "kb_rst", "Reset", dock_x + 236, y, 60, 20, "KB_RST", None)
+        y -= 23.0
+
+        # Row 2: Surface/World Lock + Base/Mid Pivot + Depth Sink (-/+) (slide a rod straight through a donut!)
+        ks._btn(shader, "kb_aln", "World" if KB.align_world else "Surf", dock_x + 8, y, 58, 20, "KB_ALIGN_MODE", None, active=KB.align_world, accent=ks.COL_AMBER, accent_soft=ks.COL_AMBER_SOFT)
+        ks._btn(shader, "kb_piv", "Mid" if KB.pivot_center else "Base", dock_x + 70, y, 52, 20, "KB_PIVOT_MODE", None, active=KB.pivot_center, accent=ks.COL_CYAN, accent_soft=ks.COL_CYAN_SOFT)
+        ks._btn(shader, "kb_snk_m", "In-", dock_x + 126, y, 32, 20, "KB_SINK", -0.25)
+        ks._draw_text(f"D:{KB.depth_offset:+.2f}", dock_x + 162, y + 5, size=9, col=ks.COL_TEXT)
+        ks._btn(shader, "kb_snk_p", "Out+", dock_x + 214, y, 36, 20, "KB_SINK", +0.25)
+        snap_lbl = {1: "1x", 2: "1/2", 4: "1/4", 0: "Free"}.get(KB.snap_div, "1/2")
+        ks._btn(shader, "kb_snap", f"Sp:{snap_lbl}", dock_x + 254, y, 42, 20, "KB_SNAP_DIV", None, active=(KB.snap_div > 0))
+        y -= 23.0
+
+        # Row 3: Uniform Scale + Per-Axis Stretch (W / D / H)
+        ks._btn(shader, "kb_sz_dn", "-", dock_x + 8, y, 18, 19, "KB_SIZE", -1)
+        ks._draw_text(f"{KB.scale_mult:g}x", dock_x + 29, y + 4, size=9, col=ks.COL_TEXT)
+        ks._btn(shader, "kb_sz_up", "+", dock_x + 56, y, 18, 19, "KB_SIZE", +1)
+        sx_cur = dock_x + 80
+        for ax_k, ax_l, ax_v, ax_c in [
+            ("X", "W", KB.stretch_x, (1.0, 0.48, 0.48, 1.0)),
+            ("Y", "D", KB.stretch_y, (0.45, 0.95, 0.58, 1.0)),
+            ("Z", "H", KB.stretch_z, (0.45, 0.78, 1.0, 1.0)),
+        ]:
+            ks._btn(shader, f"kb_s{ax_k}_m", "-", sx_cur, y, 15, 19, "KB_STRETCH", (ax_k, -0.25))
+            ks._draw_text(f"{ax_l}{ax_v:g}", sx_cur + 17, y + 4, size=9, col=ax_c)
+            ks._btn(shader, f"kb_s{ax_k}_p", "+", sx_cur + 52, y, 15, 19, "KB_STRETCH", (ax_k, +0.25))
+            sx_cur += 72
+        y -= 23.0
 
         all_cats = [("hardware", "Hardware (14)"), ("nature", "Nature (8)")] + list(ks.EXTRA_CLASSES) + list(ks.BASHKIT_CLASSES)
         for idx_c, (cid, ctitle) in enumerate(all_cats):
@@ -327,22 +353,60 @@ def handle_drawer_action(context, act: str, pay) -> None:
         KB.scroll_row = 0
     elif act == "SCROLL":
         KB.scroll_row = max(0, KB.scroll_row + pay)
+    elif act == "KB_ROT":
+        if pay == "X":
+            KB.rot_x = (KB.rot_x + KB.rot_step) % 360.0
+        elif pay == "Y":
+            KB.rot_y = (KB.rot_y + KB.rot_step) % 360.0
+        else:
+            KB.rot_z = (KB.rot_z + KB.rot_step) % 360.0
+        ks._update_ghost_transform(context)
+        _toast(f"Prop Rot: X={int(KB.rot_x)}° Y={int(KB.rot_y)}° Z={int(KB.rot_z)}°")
+    elif act == "KB_ROT_STEP":
+        KB.rot_step = 15.0 if KB.rot_step >= 45.0 else 90.0
+        _toast(f"Rotation Step: {int(KB.rot_step)}°")
+    elif act == "KB_ALIGN_MODE":
+        KB.align_world = not KB.align_world
+        ks._update_ghost_transform(context)
+        _toast("Align: WORLD XYZ (level sideways placement)" if KB.align_world else "Align: SURFACE NORMAL")
+    elif act == "KB_PIVOT_MODE":
+        KB.pivot_center = not KB.pivot_center
+        ks._update_ghost_transform(context)
+        _toast("Pivot: CENTER/MID (passes through holes!)" if KB.pivot_center else "Pivot: BASE (flush on wall)")
+    elif act == "KB_SINK":
+        KB.depth_offset = max(-2.0, min(2.0, round(KB.depth_offset + pay, 2)))
+        ks._update_ghost_transform(context)
+        _toast(f"Depth Offset: {KB.depth_offset:+.2f}x")
+    elif act == "KB_SNAP_DIV":
+        order = [1, 2, 4, 0]
+        KB.snap_div = order[(order.index(KB.snap_div) + 1) % len(order)] if KB.snap_div in order else 2
+        KB.voxel_snap = KB.snap_div > 0
+        lbl = {1: "1x Grid", 2: "1/2 Grid", 4: "1/4 Grid", 0: "Free"}.get(KB.snap_div, "1/2 Grid")
+        _toast(f"Spacing Snap: {lbl}")
+    elif act == "KB_STRETCH":
+        ax, d = pay
+        if ax == "X":
+            KB.stretch_x = max(0.25, min(6.0, round(KB.stretch_x + d, 2)))
+        elif ax == "Y":
+            KB.stretch_y = max(0.25, min(6.0, round(KB.stretch_y + d, 2)))
+        else:
+            KB.stretch_z = max(0.25, min(6.0, round(KB.stretch_z + d, 2)))
+        ks._update_ghost_transform(context)
+        _toast(f"Stretch: W={KB.stretch_x:g} D={KB.stretch_y:g} H={KB.stretch_z:g}")
     elif act == "KB_SIZE":
         KB.scale_mult = max(0.0625, min(64.0, round(KB.scale_mult * (1.25 if pay > 0 else 0.8), 4)))
         ks._update_ghost_transform(context)
         _toast(f"Prop Scale: {KB.scale_mult:g}x ({fmt_grid_size(KB.spawn_size)})")
-    elif act == "KB_SNAP":
-        KB.voxel_snap = not KB.voxel_snap
-        _toast(f"Kitbash Wall Snap: {'ON' if KB.voxel_snap else 'FREE'}")
-    elif act == "KB_SPIN":
-        KB.spin_deg = (KB.spin_deg + pay) % 360.0
-        ks._update_ghost_transform(context)
     elif act == "KB_RST":
         KB.scale_mult = 1.0
         KB.stretch_x = KB.stretch_y = KB.stretch_z = 1.0
+        KB.rot_x = KB.rot_y = KB.rot_z = 0.0
         KB.spin_deg = KB.tilt_x_deg = 0.0
+        KB.depth_offset = 0.0
+        KB.align_world = False
+        KB.pivot_center = False
         ks._update_ghost_transform(context)
-        _toast("Prop scale & rotation reset 1:1")
+        _toast("Reset Rotation, Stretch, Pivot & Depth")
     elif act in ("PICK_HW", "PICK_NATURE", "PICK_EXTRA", "PICK_BK"):
         VB_STATE.tool_mode = "KITBASH"
         if act == "PICK_HW":

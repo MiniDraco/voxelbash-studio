@@ -129,6 +129,14 @@ class _KitbashStudioState:
         self.stretch_x = 1.0
         self.stretch_y = 1.0
         self.stretch_z = 1.0
+        self.rot_x = 0.0
+        self.rot_y = 0.0
+        self.rot_z = 0.0
+        self.rot_step = 90.0         # 90° for crisp sideways/upright alignment, or 15° fine
+        self.align_world = False     # False=Surface Normal | True=World XYZ (ignores curved donut normal!)
+        self.pivot_center = False    # False=Base Z=0 | True=Mid Center (put rod straight through donut!)
+        self.depth_offset = 0.0      # Push into (-) or pull out (+) in spawn_size fractions
+        self.snap_div = 2            # 1 (1x), 2 (1/2), 4 (1/4), 0 (Free)
         self.spin_deg = 0.0
         self.tilt_x_deg = 0.0
         self.mirror_x = False
@@ -955,6 +963,22 @@ def _ensure_ghost_mesh(context):
     return obj
 
 
+def _compute_prop_quat_and_loc(pos: Vector, normal: Vector, local_h_z: float):
+    """Unified 3-axis rotation, World/Surface alignment, Mid/Base pivot, and Depth Sink math."""
+    from mathutils import Quaternion
+    q_base = Quaternion() if KB_STATE.align_world else normal.normalized().to_track_quat("Z", "Y")
+    q_user = Euler((
+        math.radians(KB_STATE.rot_x + KB_STATE.tilt_x_deg),
+        math.radians(KB_STATE.rot_y),
+        math.radians(KB_STATE.rot_z + KB_STATE.spin_deg),
+    ), "XYZ").to_quaternion()
+    q_final = q_base @ q_user
+    loc = pos + normal.normalized() * (KB_STATE.depth_offset * KB_STATE.spawn_size)
+    if KB_STATE.pivot_center:
+        loc = loc - (q_final @ Vector((0.0, 0.0, local_h_z * 0.5)))
+    return q_final, loc
+
+
 def _update_ghost_transform(context):
     obj = _ensure_ghost_mesh(context)
     if obj is None:
@@ -964,13 +988,13 @@ def _update_ghost_transform(context):
         return
     pos, normal = KB_STATE.hover_hit
     obj.hide_viewport = False
-    q_align = normal.normalized().to_track_quat("Z", "Y")
-    q_spin = Euler((math.radians(KB_STATE.tilt_x_deg), 0.0, math.radians(KB_STATE.spin_deg)), "XYZ").to_quaternion()
-    obj.rotation_mode = "QUATERNION"
-    obj.rotation_quaternion = q_align @ q_spin
     s = KB_STATE.spawn_size
+    hz = max(v.co.z for v in obj.data.vertices) * s * KB_STATE.stretch_z if obj.data.vertices else s
+    q_final, loc = _compute_prop_quat_and_loc(pos, normal, hz)
+    obj.rotation_mode = "QUATERNION"
+    obj.rotation_quaternion = q_final
     obj.scale = (s * KB_STATE.stretch_x, s * KB_STATE.stretch_y, s * KB_STATE.stretch_z)
-    obj.location = pos.copy()
+    obj.location = loc
     want_mat = _get_ghost_material(KB_STATE.bypass_snap)
     if not obj.data.materials or obj.data.materials[0] != want_mat:
         obj.data.materials.clear()
@@ -1011,10 +1035,10 @@ def _draw_3d_snap_cursor():
 
 
 def _snap_to_voxel_grid(pos: Vector, normal: Vector) -> Vector:
-    if not KB_STATE.voxel_snap or KB_STATE.bypass_snap:
+    if not KB_STATE.voxel_snap or KB_STATE.bypass_snap or KB_STATE.snap_div <= 0:
         return pos
-    # Infinite-recursion wall snap: stays flush on the hovered voxel wall and snaps tangent axes to half-voxel steps!
-    step = max(1e-5, float(getattr(VB_STATE, "grid_size", 1.0)) * 0.5)
+    # Infinite-recursion wall snap using user-selected spacing divisor (1x, 1/2, 1/4)!
+    step = max(1e-5, float(getattr(VB_STATE, "grid_size", 1.0)) / float(KB_STATE.snap_div))
     n = normal.normalized()
     ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
     sx = pos.x if (ax >= ay and ax >= az) else round(pos.x / step) * step
@@ -1060,12 +1084,12 @@ def _raycast_surface(context, mx, my):
 
 
 def _align_and_stretch_obj(obj, pos: Vector, normal: Vector, spin_deg: float):
-    q_align = normal.normalized().to_track_quat("Z", "Y")
-    q_spin = Euler((math.radians(KB_STATE.tilt_x_deg), 0.0, math.radians(spin_deg)), "XYZ").to_quaternion()
+    hz = max(v.co.z for v in obj.data.vertices) * KB_STATE.stretch_z if (obj.data and obj.data.vertices) else KB_STATE.spawn_size
+    q_final, loc = _compute_prop_quat_and_loc(pos, normal, hz)
     obj.rotation_mode = "QUATERNION"
-    obj.rotation_quaternion = q_align @ q_spin
+    obj.rotation_quaternion = q_final
     obj.scale = (KB_STATE.stretch_x, KB_STATE.stretch_y, KB_STATE.stretch_z)
-    obj.location = pos.copy()
+    obj.location = loc
 
 
 def _stamp_selected_part(context, pos: Vector, normal: Vector):
